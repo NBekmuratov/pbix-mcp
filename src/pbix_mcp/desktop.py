@@ -109,21 +109,53 @@ def serve(app, port: int) -> threading.Thread:
 
 
 def selftest() -> int:
-    """Start the server, fetch the page and an API call, stop. Used by the build to check the .exe."""
+    """Start the server and run one real edit end to end, then stop.
+
+    The .exe build runs this: it serves the page, then builds a small report,
+    opens it, adds a measure and saves it, which exercises the native parts a
+    frozen app can lose (XPress9, SQLite, VertiPaq encoding).
+    """
+    import json
+    import tempfile
     import urllib.request
 
     token, port = secrets.token_urlsafe(24), _free_port()
     serve(build_app(token, port), port)
     base = f"http://127.0.0.1:{port}"
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
-    page = opener.open(f"{base}/studio?token={token}").read().decode()
-    files = opener.open(f"{base}/api/files").read().decode()
-    ok = "pbix Studio" in page and '"desktop":true' in files.replace(" ", "")
-    from pbix_mcp import datasources
 
-    print("selftest:", "ok" if ok else "FAILED", "| page", len(page), "bytes | files", files[:80],
+    def call(path: str, body: dict | None = None) -> dict:
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json"})
+        return cast("dict", json.loads(opener.open(req).read().decode()))
+
+    checks: list[str] = []
+    try:
+        page = opener.open(f"{base}/studio?token={token}").read().decode()
+        checks.append("page" if "pbix Studio" in page else "PAGE MISSING")
+        if not call("/api/files").get("desktop"):
+            checks.append("NOT DESKTOP MODE")
+        from pbix_mcp.builder import PBIXBuilder
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out = os.path.join(tmp, "selftest.pbix"), os.path.join(tmp, "selftest - edited.pbix")
+            b = PBIXBuilder("Selftest")
+            b.add_table("Sales", [{"name": "Product", "data_type": "String"},
+                                  {"name": "Amount", "data_type": "Double"}],
+                        rows=[{"Product": "A", "Amount": 2.0}, {"Product": "B", "Amount": 3.0}])
+            b.save(src)
+            alias = call("/api/open", {"file": src})["alias"]
+            call("/api/measure", {"alias": alias, "mode": "add", "table": "Sales", "name": "Total",
+                                  "expression": "SUM(Sales[Amount])"})
+            call("/api/save", {"alias": alias, "file": out, "overwrite": True})
+            call("/api/close", {"alias": alias, "force": True})
+            checks.append("edit+save" if os.path.getsize(out) > 0 else "SAVE EMPTY")
+    except Exception as exc:  # noqa: BLE001 - reported, and the exit code says it failed
+        checks.append(f"FAILED: {exc}")
+    ok = all(c in ("page", "edit+save") for c in checks)
+    print("selftest:", "ok" if ok else "FAILED", "|", ", ".join(checks),
           "| psycopg", _has("psycopg"), "| openpyxl", _has("openpyxl"), "| webview", _has("webview"),
-          "| keyring", _has("keyring"), "|", datasources.__name__)
+          "| keyring", _has("keyring"), flush=True)
     return 0 if ok else 1
 
 

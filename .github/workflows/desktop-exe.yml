@@ -1,0 +1,64 @@
+name: Desktop app (.exe)
+
+# Builds PBIX Studio for Windows. Runs only when asked (Actions tab → "Run
+# workflow") or for a studio-v* tag, which also attaches the zip to a GitHub
+# release. Ordinary pushes do not build it.
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "studio-v*"
+
+permissions:
+  contents: write  # only used by the release step, on studio-v* tags
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install the app and PyInstaller
+        run: pip install ".[desktop]" pyinstaller
+
+      - name: Unit tests for the desktop pieces
+        run: |
+          pip install pytest
+          pytest tests/test_desktop.py tests/test_assistant.py tests/test_studio.py -q --tb=short
+
+      - name: Build
+        run: pyinstaller packaging/pbix-studio.spec --noconfirm
+
+      - name: Self-test the built app
+        shell: pwsh
+        run: |
+          # A windowed .exe returns at once when started directly; wait for it.
+          $p = Start-Process -FilePath "dist\PBIX Studio\PBIX Studio.exe" -ArgumentList "--selftest" -Wait -PassThru
+          $log = Join-Path $env:LOCALAPPDATA "pbix-studio\pbix-studio.log"
+          if (Test-Path $log) { Get-Content $log -Tail 20 }
+          if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          $short = "${{ github.sha }}".Substring(0, 7)
+          $name = if ("${{ github.ref_type }}" -eq "tag") { "PBIX-Studio-${{ github.ref_name }}-win64" } else { "PBIX-Studio-$short-win64" }
+          Compress-Archive -Path "dist\PBIX Studio" -DestinationPath "$name.zip"
+          "ZIP=$name.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PBIX-Studio-win64
+          path: ${{ env.ZIP }}
+          retention-days: 30
+
+      - name: Attach to a release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ZIP }}

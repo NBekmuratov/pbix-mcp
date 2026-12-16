@@ -72,6 +72,12 @@ class Settings:
             import keyring
             from keyring.backends.fail import Keyring as FailKeyring
 
+            if isinstance(keyring.get_keyring(), FailKeyring) and sys.platform == "win32":
+                # A frozen .exe can lose the entry points keyring discovers
+                # backends through; Credential Manager is always there.
+                from keyring.backends.Windows import WinVaultKeyring
+
+                keyring.set_keyring(WinVaultKeyring())
             return None if isinstance(keyring.get_keyring(), FailKeyring) else keyring
         except Exception:  # noqa: BLE001 - no usable backend
             return None
