@@ -918,4 +918,12 @@ def build_authoring_server(workspace: str, include_eval: bool = True, **settings
     for fn in make_file_tools(workspace) + list(AUTHORING_TOOLS):
         read_only = fn.__name__ in ("pbix_list_files", "pbix_list_fields", "pbix_validate_dax", "pbix_open")
         app.add_tool(fn, name=fn.__name__, annotations=reads if read_only else writes)
+
+    # Present only when OPENWEBUI_URL and OPENWEBUI_API_KEY are set (see pbix_mcp.openwebui).
+    from pbix_mcp.openwebui import make_sync_tool
+
+    sync_tool = make_sync_tool(workspace)
+    if sync_tool:
+        app.add_tool(sync_tool, name="pbix_sync_knowledge", annotations=ToolAnnotations(
+            readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
     return app

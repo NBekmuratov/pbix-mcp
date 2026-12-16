@@ -103,6 +103,8 @@ place instead of reloading it.
 
 ## Connect Open WebUI
 
+`pbix-mcp-openwebui setup` does all of this in one command, plus a knowledge base and a model preset: see [openwebui.md](openwebui.md). The manual steps:
+
 1. Add an MCP server of type **Streamable HTTP** in Open WebUI's tool-server
    settings (the menu location varies by version) with the URL above and
    bearer auth set to the token.
