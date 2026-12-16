@@ -8,8 +8,8 @@ llama.cpp, Ollama or vLLM behind Open WebUI:
 
 | | `pbix-mcp-server` | `pbix-mcp-authoring` |
 |---|---|---|
-| Tools | 134 | 19 |
-| Tool schema | ~33K tokens | ~4.8K tokens |
+| Tools | 134 | 22 |
+| Tool schema | ~33K tokens | ~5.4K tokens |
 | Visual binding | raw `prototypeQuery` JSON | `category="dimBranches[Region]"`, `values=["[Total]"]` |
 | DAX written to a measure | any text, unchecked | checked first: brackets, strings, functions, tables, columns, measures |
 | File paths | anywhere the process can reach | one workspace folder |
@@ -27,6 +27,7 @@ llama.cpp, Ollama or vLLM behind Open WebUI:
 | `pbix_get_pages`, `pbix_add_page`, `pbix_get_page_visuals` | Pages |
 | `pbix_add_chart` | card, multi_row_card, bar, stacked_bar, column, stacked_column, line, area, stacked_area, pie, donut, table, matrix, slicer |
 | `pbix_move_visual`, `pbix_remove_visual`, `pbix_format_visual` | Layout and formatting |
+| `pbix_add_calculated_table`, `pbix_add_calculated_column`, `pbix_add_relationship` | Modeling, written into the existing model in place (see [desktop-app.md](desktop-app.md#modeling)) |
 | `pbix_evaluate_dax` | Measure values (leave out with `--no-eval`) |
 
 `pbix_add_chart` places a visual in the first free slot (rows fill left to
@@ -87,7 +88,10 @@ prints once; it sets an HttpOnly cookie. Without a token it listens on
 | Custom visuals, groups, images | Labelled boxes listing their fields; they can be moved, resized and deleted |
 | Layout | Drag to move, drag the corner to resize (10 px grid), Delete key or button to remove; the page grows to fit |
 | Build | Pick a chart type, drag fields from the Data pane into Axis / Legend / Values. Drop a measure on the canvas for a card, a column for a table. Selecting a supported visual loads its fields; Apply replaces it in place |
-| Model | Click a measure to edit its DAX and format; "+ measure" on a table to add one. DAX is checked before saving |
+| Model | Click a measure to edit its DAX and format; "+ measure" on a table to add one. DAX is checked before saving. The Model button adds calculated tables, calculated columns and relationships; clicking a column edits its format, description, visibility, summarization and sort-by column |
+| Format | Title, background, border, data labels, legend, axis titles, font size; the format painter copies one visual's formatting onto others (Esc to stop) |
+| Theme | Charts use the report theme's data colors |
+| AI assistant | The AI tab talks to DemirMind (Open WebUI) presets; see [desktop-app.md](desktop-app.md#ai-assistant) |
 | Save | Save as a new .pbix in the workspace |
 
 Values are computed with the page's default slicer selections and the
