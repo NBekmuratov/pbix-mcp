@@ -83,6 +83,10 @@ Add to your MCP config file:
    - **Command**: `pbix-mcp-server`
    - **Arguments**: *(leave empty)*
 
+### Local LLMs and Open WebUI
+
+`pbix-mcp-authoring` serves 19 curated tools (~4.8K tokens of schema instead of ~33K) over stdio or Streamable HTTP. It adds DAX checks before a measure is written, plain field references for visuals (`category="Table[Column]"`, `values=["[Measure]"]`), and confinement to one workspace folder. See [docs/authoring.md](docs/authoring.md).
+
 ### Generic MCP (stdio)
 
 ```bash

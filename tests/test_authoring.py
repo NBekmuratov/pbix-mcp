@@ -1,0 +1,279 @@
+"""The authoring layer: DAX checks, simple field bindings, the curated server."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import uuid
+
+import pytest
+
+from pbix_mcp import authoring as a
+from pbix_mcp import server
+from pbix_mcp.authoring_cli import BearerTokenMiddleware
+from pbix_mcp.authoring_cli import main as cli_main
+
+
+def _ok(raw: str) -> dict:
+    data = json.loads(raw)
+    assert data["success"], data
+    return data
+
+
+def _err(raw: str) -> dict:
+    data = json.loads(raw)
+    assert not data["success"], data
+    return data
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    from pbix_mcp.builder import PBIXBuilder
+
+    b = PBIXBuilder("Authoring")
+    b.add_table("Branch List", [
+        {"name": "BranchID", "data_type": "Int64"},
+        {"name": "Region", "data_type": "String"},
+    ], rows=[{"BranchID": 1, "Region": "North"}, {"BranchID": 2, "Region": "South"}])
+    b.add_table("Transfers", [
+        {"name": "BranchID", "data_type": "Int64"},
+        {"name": "Currency", "data_type": "String"},
+        {"name": "Amount", "data_type": "Double"},
+    ], rows=[{"BranchID": 1, "Currency": "USD", "Amount": 10.0},
+             {"BranchID": 2, "Currency": "KGS", "Amount": 5.0}])
+    b.add_relationship("Transfers", "BranchID", "Branch List", "BranchID")
+    b.add_measure("Transfers", "Total Amount", "SUM(Transfers[Amount])")
+    b.save(str(tmp_path / "model.pbix"))
+    return str(tmp_path)
+
+
+@pytest.fixture
+def opened(workspace):
+    _, open_tool, save_tool = a.make_file_tools(workspace)
+    alias = f"auth_{uuid.uuid4().hex[:8]}"
+    _ok(open_tool("model.pbix", alias))
+    yield alias, save_tool
+    server.pbix_close(alias, force=True)
+
+
+@pytest.fixture
+def fields(opened):
+    return a.model_fields(server._ensure_open(opened[0]))
+
+
+class TestValidateDax:
+    @pytest.mark.parametrize("expr", [
+        "SUM(Transfers[Amount])",
+        "SUM('Transfers'[Amount]) / COUNTROWS('Branch List')",
+        "[Total Amount] * 2",
+        "VAR x = [Total Amount]\nRETURN DIVIDE(x, COUNTROWS(Transfers), 0)",
+        "CALCULATE([Total Amount], FILTER(ALL('Branch List'), 'Branch List'[Region] = \"North (x]\"))",
+        "SUMX(ADDCOLUMNS(VALUES('Branch List'[Region]), \"Amt\", [Total Amount]), [Amt])",
+        "// comment with SUMZ( and [Nope]\nSUM(Transfers[Amount]) /* also [Nope] */",
+        "Transfers[Total Amount] + 1",
+        "IF(NOT ISBLANK([Total Amount]), 1, 0)",
+        "COUNTROWS(FILTER(Transfers, Transfers[Currency] IN {\"USD\", \"EUR\"}))",
+    ])
+    def test_valid(self, fields, expr):
+        errors, _ = a.validate_dax(expr, fields)
+        assert errors == []
+
+    @pytest.mark.parametrize("expr, fragment", [
+        ("SUM(Transfers[Amount]", "Unclosed '('"),
+        ("SUM(Transfers[Amount]))", "Unexpected ')'"),
+        ("SUM(Transfers[Amount)", "Unclosed '['"),
+        ('IF(1, "open, 0)', "Unterminated string"),
+        ("SUMZ(Transfers[Amount])", "Unknown DAX function 'SUMZ'"),
+        ("SUM(Transfer[Amount])", "Unknown table 'Transfer'"),
+        ("SUM(Transfers[Amt])", "has no column or measure [Amt]"),
+        ("[No Such Measure]", "Unknown measure or column [No Such Measure]"),
+        ("COUNTROWS('Branches')", "Unknown table 'Branches'"),
+        ("VAR f = 1 RETURN f(2)", "is a variable, not a function"),
+        ("", "empty"),
+    ])
+    def test_invalid(self, fields, expr, fragment):
+        errors, _ = a.validate_dax(expr, fields)
+        assert any(fragment in e for e in errors), errors
+
+    def test_bare_column_warns(self, fields):
+        errors, warnings = a.validate_dax("SUMX(Transfers, [Amount])", fields)
+        assert errors == [] and any("is a column" in w for w in warnings)
+
+
+class TestResolveField:
+    def test_kinds(self, fields):
+        col = a.resolve_field("'Branch List'[region]", fields)
+        assert (col.kind, col.table, col.name, col.data_type) == ("column", "Branch List", "Region", "String")
+        assert a.resolve_field("[total amount]", fields).query_ref == "Transfers.Total Amount"
+        assert a.resolve_field("Transfers[Total Amount]", fields).kind == "measure"
+
+    @pytest.mark.parametrize("ref, fragment", [
+        ("[Region]", "is a column, not a measure"),
+        ("Nope[Region]", "Unknown table"),
+        ("Transfers[Nope]", "has no column or measure"),
+        ("Region", "Cannot read field reference"),
+    ])
+    def test_errors(self, fields, ref, fragment):
+        with pytest.raises(ValueError, match=fragment.replace("[", r"\[")):
+            a.resolve_field(ref, fields)
+
+
+class TestMeasures:
+    def test_invalid_dax_writes_nothing(self, opened, fields):
+        alias, _ = opened
+        dm = os.path.join(server._ensure_open(alias)["work_dir"], "DataModel")
+        before = os.stat(dm).st_mtime_ns
+        msg = _err(a.pbix_add_measure(alias, "Transfers", "Bad", "SUM(Transfers[Nope])"))["message"]
+        assert "Measure not added" in msg
+        assert os.stat(dm).st_mtime_ns == before
+
+    def test_add_then_update(self, opened):
+        alias, _ = opened
+        _ok(a.pbix_add_measure(alias, "transfers", "Avg Amount", "AVERAGE(Transfers[Amount])", "#,0.00"))
+        assert a.model_fields(server._ensure_open(alias)).measure("Avg Amount") == ("Transfers", "Avg Amount")
+        _err(a.pbix_add_measure(alias, "Transfers", "Avg Amount", "1"))
+        _err(a.pbix_update_measure(alias, "Avg Amount", "AVERAGE(Transfers[Nope])"))
+        _ok(a.pbix_update_measure(alias, "Avg Amount", "AVERAGE(Transfers[Amount]) * 2"))
+        values = json.loads(server.pbix_evaluate_dax(alias, "Avg Amount"))["results"]
+        assert values[0]["value"] == pytest.approx(15.0)
+
+    def test_name_clashing_with_column(self, opened):
+        _err(a.pbix_add_measure(opened[0], "Transfers", "Amount", "1"))
+
+
+class TestAddChart:
+    def _page(self, alias):
+        info = server._ensure_open(alias)
+        return server._get_layout(info["work_dir"])["sections"][0]
+
+    def test_bar_binding_matches_desktop_shape(self, opened):
+        alias, _ = opened
+        _ok(a.pbix_add_chart(alias, 0, "bar", values=["[Total Amount]"], category="'Branch List'[Region]",
+                             title="It's by region", sort_by="[Total Amount]"))
+        vc = self._page(alias)["visualContainers"][-1]
+        sv = json.loads(vc["config"])["singleVisual"]
+        assert sv["visualType"] == "clusteredBarChart"
+        assert sv["projections"]["Category"] == [{"queryRef": "Branch List.Region", "active": True}]
+        assert sv["projections"]["Y"] == [{"queryRef": "Transfers.Total Amount"}]
+        assert {f["Entity"] for f in sv["prototypeQuery"]["From"]} == {"Branch List", "Transfers"}
+        assert sv["prototypeQuery"]["OrderBy"]
+        assert sv["vcObjects"]["title"][0]["properties"]["text"]["expr"]["Literal"]["Value"] == "'It''s by region'"
+        assert "query" in vc and "dataTransforms" in vc
+
+    def test_matrix_and_slicer_roles(self, opened):
+        alias, _ = opened
+        _ok(a.pbix_add_chart(alias, 0, "matrix", category="'Branch List'[Region]",
+                             legend="Transfers[Currency]", values="[Total Amount]"))
+        _ok(a.pbix_add_chart(alias, 0, "slicer", category="Transfers[Currency]"))
+        matrix, slicer = (json.loads(vc["config"])["singleVisual"]
+                          for vc in self._page(alias)["visualContainers"][-2:])
+        assert matrix["projections"]["Rows"] == [{"queryRef": "Branch List.Region", "active": True}]
+        assert matrix["projections"]["Columns"] == [{"queryRef": "Transfers.Currency", "active": True}]
+        assert matrix["projections"]["Values"] == [{"queryRef": "Transfers.Total Amount"}]
+        assert slicer["projections"] == {"Values": [{"queryRef": "Transfers.Currency", "active": True}]}
+
+    @pytest.mark.parametrize("kwargs, fragment", [
+        ({"chart": "waterfall", "values": ["[Total Amount]"]}, "Unknown chart"),
+        ({"chart": "card", "values": ["Transfers[Amount]"]}, "exactly one measure"),
+        ({"chart": "bar", "values": ["[Total Amount]"]}, "exactly one column in 'category'"),
+        ({"chart": "bar", "category": "[Total Amount]", "values": ["[Total Amount]"]}, "need columns"),
+        ({"chart": "pie", "category": "Transfers[Currency]", "values": ["[Total Amount]"],
+          "legend": "Transfers[Currency]"}, "has no legend"),
+        ({"chart": "slicer", "category": "[Total Amount]"}, "exactly one column"),
+    ])
+    def test_rejects_bad_bindings(self, opened, kwargs, fragment):
+        assert fragment in _err(a.pbix_add_chart(opened[0], 0, **kwargs))["message"]
+
+    def test_auto_layout_never_overlaps_and_grows_page(self, opened):
+        alias, save = opened
+        before = len(self._page(alias).get("visualContainers", []))
+        for _ in range(4):
+            _ok(a.pbix_add_chart(alias, 0, "column", category="Transfers[Currency]", values=["[Total Amount]"]))
+        page = self._page(alias)
+        boxes = [(v["x"], v["y"], v["width"], v["height"]) for v in page["visualContainers"]][before:]
+        for i, (x1, y1, w1, h1) in enumerate(boxes):
+            assert x1 + w1 <= page["width"]
+            for x2, y2, w2, h2 in boxes[i + 1:]:
+                assert x1 + w1 <= x2 or x2 + w2 <= x1 or y1 + h1 <= y2 or y2 + h2 <= y1
+        assert page["height"] >= max(y + h for _, y, _, h in boxes)
+        _ok(save(alias, "out.pbix"))
+
+
+class TestFreePosition:
+    def test_fills_rows_then_wraps(self):
+        page = {"width": 1000, "visualContainers": [{"x": 20, "y": 20, "width": 400, "height": 100}]}
+        assert a.free_position(page, 400, 100) == (440, 20)
+        page["visualContainers"].append({"x": 440, "y": 20, "width": 400, "height": 100})
+        assert a.free_position(page, 400, 100) == (20, 140)
+
+    def test_fixed_x_is_kept(self):
+        page = {"width": 1000, "visualContainers": [{"x": 20, "y": 20, "width": 400, "height": 100}]}
+        assert a.free_position(page, 200, 50, x=20) == (20, 140)
+
+
+def test_active_report_filters():
+    col = {"Column": {"Expression": {"SourceRef": {"Entity": "T"}}, "Property": "C"}}
+    lvl = {"HierarchyLevel": {"Expression": {"Hierarchy": {
+        "Expression": {"SourceRef": {"Entity": "Dates"}}, "Hierarchy": "H"}}, "Level": "Year"}}
+    layout = {"filters": json.dumps([{"expression": col, "filter": {"Where": []}},
+                                     {"expression": col},
+                                     {"expression": lvl, "filter": {"Where": []}}])}
+    assert a.active_report_filters(layout) == ["T[C]", "Dates[H].[Year]"]
+
+
+class TestWorkspace:
+    def test_confinement(self, workspace, tmp_path):
+        list_files, open_tool, save_tool = a.make_file_tools(workspace)
+        assert _ok(list_files())["message"] == "model.pbix"
+        assert _err(open_tool("../model.pbix", "x"))["error_code"] == "PATH_REFUSED"
+        assert _err(open_tool(os.path.abspath(os.sep), "x"))["error_code"] == "PATH_REFUSED"
+        assert _err(open_tool("missing.pbix", "x"))["error_code"] == "NOT_FOUND"
+
+    def test_save_rules(self, opened):
+        alias, save = opened
+        assert _err(save(alias, "model.pbix"))["error_code"] == "FILE_EXISTS"
+        assert _err(save(alias, "../escape.pbix"))["error_code"] == "PATH_REFUSED"
+        _err(save(alias, "out.txt"))
+        _ok(save(alias, "sub_out.pbix"))
+
+
+class TestServer:
+    def test_curated_tool_set(self, tmp_path):
+        app = a.build_authoring_server(str(tmp_path))
+        names = {t.name for t in asyncio.run(app.list_tools())}
+        assert names == set(a.PASSTHROUGH_TOOLS) | set(a.EVAL_TOOLS) | {
+            "pbix_list_files", "pbix_open", "pbix_save", "pbix_list_fields", "pbix_validate_dax",
+            "pbix_add_measure", "pbix_update_measure", "pbix_add_chart"}
+        assert "pbix_get_password" not in names
+        save = next(t for t in asyncio.run(app.list_tools()) if t.name == "pbix_save")
+        assert "strip_sensitivity_label" not in save.inputSchema["properties"]
+
+    def test_no_eval(self, tmp_path):
+        app = a.build_authoring_server(str(tmp_path), include_eval=False)
+        assert "pbix_evaluate_dax" not in {t.name for t in asyncio.run(app.list_tools())}
+
+    def test_refuses_remote_bind_without_token(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("PBIX_MCP_TOKEN", raising=False)
+        with pytest.raises(SystemExit, match="without a token"):
+            cli_main(["--workspace", str(tmp_path), "--transport", "streamable-http", "--host", "0.0.0.0"])
+
+    def test_bearer_middleware(self):
+        seen = []
+
+        async def app(scope, receive, send):
+            seen.append(scope["path"])
+
+        async def run(headers):
+            sent = []
+
+            async def send(msg):
+                sent.append(msg)
+
+            await BearerTokenMiddleware(app, "tok")({"type": "http", "path": "/mcp", "headers": headers},
+                                                    None, send)
+            return sent
+
+        assert asyncio.run(run([]))[0]["status"] == 401
+        assert asyncio.run(run([(b"authorization", b"Bearer nope")]))[0]["status"] == 401
+        assert asyncio.run(run([(b"authorization", b"Bearer tok")])) == [] and seen == ["/mcp"]

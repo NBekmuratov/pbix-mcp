@@ -1,0 +1,94 @@
+# Authoring server for local LLMs (`pbix-mcp-authoring`)
+
+`pbix-mcp-server` exposes 134 tools (~33K tokens of tool schema per request)
+and binds visuals through Power BI's internal `prototypeQuery` JSON. That works
+for frontier models and overwhelms most local ones. `pbix-mcp-authoring` is a
+second entry point over the same engine, built for local models served by
+llama.cpp, Ollama or vLLM behind Open WebUI:
+
+| | `pbix-mcp-server` | `pbix-mcp-authoring` |
+|---|---|---|
+| Tools | 134 | 19 |
+| Tool schema | ~33K tokens | ~4.8K tokens |
+| Visual binding | raw `prototypeQuery` JSON | `category="dimBranches[Region]"`, `values=["[Total]"]` |
+| DAX written to a measure | any text, unchecked | checked first: brackets, strings, functions, tables, columns, measures |
+| File paths | anywhere the process can reach | one workspace folder |
+| Transport | stdio | stdio or Streamable HTTP with a bearer token |
+| Password extraction, sensitivity-label stripping | available | not registered |
+
+## Tools
+
+| Tool | Purpose |
+|---|---|
+| `pbix_list_files`, `pbix_open`, `pbix_save`, `pbix_close`, `pbix_list_open` | Files in the workspace; save refuses to overwrite unless asked |
+| `pbix_list_fields` | Tables, columns and measures, names only (`table=` / `search=` to narrow) |
+| `pbix_validate_dax`, `pbix_add_measure`, `pbix_update_measure`, `pbix_datamodel_remove_measure` | Measures; DAX is checked before anything is written |
+| `pbix_get_pages`, `pbix_add_page`, `pbix_get_page_visuals` | Pages |
+| `pbix_add_chart` | card, multi_row_card, bar, stacked_bar, column, stacked_column, line, area, stacked_area, pie, donut, table, matrix, slicer |
+| `pbix_move_visual`, `pbix_remove_visual`, `pbix_format_visual` | Layout and formatting |
+| `pbix_evaluate_dax` | Measure values (leave out with `--no-eval`) |
+
+`pbix_add_chart` places a visual in the first free slot (rows fill left to
+right), grows the page downward when needed, and reports the report-level
+filters that will apply to it. Those filters are why a visual can show less
+than an unfiltered `pbix_evaluate_dax` result.
+
+## Run it
+
+```bash
+pip install "pbix-mcp @ git+https://github.com/NBekmuratov/pbix-mcp@claude/kind-feynman-199b95"
+```
+
+stdio (Claude Desktop, `mcpo`, any stdio client):
+
+```bash
+pbix-mcp-authoring --workspace D:\pbix-work
+```
+
+Streamable HTTP for Open WebUI (Windows `cmd`):
+
+```bash
+set PBIX_MCP_TOKEN=<long random string>
+pbix-mcp-authoring --workspace D:\pbix-work --transport streamable-http --port 8765
+```
+
+The endpoint is `http://127.0.0.1:8765/mcp`. Requests without
+`Authorization: Bearer <token>` get 401; requests with an unexpected `Host`
+header get 421 (DNS-rebinding protection).
+
+- Open WebUI in Docker on the same machine reaches the host as
+  `host.docker.internal`: add `--allowed-host host.docker.internal:8765` and use
+  `http://host.docker.internal:8765/mcp`.
+- Open WebUI on another machine: `--host 0.0.0.0 --allowed-host <this-host>:8765`.
+  The server refuses a non-local bind without `PBIX_MCP_TOKEN`. Run it under a
+  service account that can read only the workspace folder.
+
+## Connect Open WebUI
+
+1. Add an MCP server of type **Streamable HTTP** in Open WebUI's tool-server
+   settings (the menu location varies by version) with the URL above and
+   bearer auth set to the token.
+2. In the model's advanced parameters, set **Function Calling** to **Native**.
+3. llama.cpp's server needs `--jinja` for OpenAI-style tool calls.
+
+## Workflow the server teaches the model
+
+1. `pbix_list_files`, `pbix_open`.
+2. `pbix_list_fields` for exact names.
+3. `pbix_add_measure`; on a DAX error the message names the problem.
+4. `pbix_get_pages` / `pbix_add_page`, then `pbix_add_chart`.
+5. `pbix_save` under a new name. A person opens it in Power BI Desktop and
+   reviews it before it replaces anything.
+
+## Limits
+
+- The DAX check is static. It proves the names and syntax are right, not that
+  the number is. Function names come from Power BI Desktop's catalog; Desktop
+  for Report Server can lag the newest functions.
+- `pbix_evaluate_dax` loads the model into Python: about 110 s the first time
+  on a 300 MB model with a 3.3M-row fact table, about 12 s after that.
+- Visual role names were taken from files saved by Power BI Desktop for Report
+  Server (January 2026). Upload to Report Server has not been verified yet.
+- Saving drops `SecurityBindings`, as every pbix-mcp save does. After
+  uploading a saved file to Report Server, check scheduled refresh and
+  re-enter data-source credentials if needed.

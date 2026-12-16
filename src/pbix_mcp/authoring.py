@@ -1,0 +1,893 @@
+"""Authoring layer for local-LLM MCP clients (Open WebUI, llama.cpp, ...).
+
+The full server exposes 134 tools (~33K tokens of schema) and binds visuals
+through Power BI's internal ``prototypeQuery`` JSON. Both are fine for a
+frontier model and a poor fit for a local one. This module adds:
+
+* ``validate_dax``: a fast static check (brackets, strings, function names,
+  table / column / measure names) run BEFORE a measure is written. The base
+  ``pbix_datamodel_add_measure`` accepts any text, so a typo would surface
+  only when Power BI Desktop opens the file.
+* Simple field references (``dimBranches[Region]``, ``[Measure]``) resolved
+  against the model and turned into the binding JSON Desktop writes.
+* ``build_authoring_server``: a separate FastMCP instance exposing ~20
+  curated tools, with every file path confined to one workspace folder.
+  It never registers the password-extraction or sensitivity-label tools.
+
+Role names (``Category``, ``Y``, ``Series``, ``Rows``...) were taken from
+visuals authored by Power BI Desktop for Report Server (January 2026).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from pbix_mcp.dax.function_catalog import FUNCTION_CATALOG
+from pbix_mcp.models.responses import ToolResponse
+
+# ---------------------------------------------------------------------------
+# Model field index
+# ---------------------------------------------------------------------------
+
+_NUMERIC_TYPES = {"Int64", "Double", "Decimal"}
+
+
+@dataclass
+class ModelFields:
+    """Case-insensitive index of the model's tables, columns and measures."""
+
+    tables: dict[str, str] = field(default_factory=dict)  # lower -> real name
+    columns: dict[str, dict[str, tuple[str, str]]] = field(default_factory=dict)
+    # columns[table_lower][column_lower] = (real column name, data type)
+    measures: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # measures[measure_lower] = (real measure name, home table real name)
+    hidden: set[tuple[str, str]] = field(default_factory=set)
+
+    def column(self, table: str, name: str) -> tuple[str, str, str] | None:
+        """Return ``(table, column, data_type)`` or None."""
+        real_table = self.tables.get(table.lower())
+        if real_table is None:
+            return None
+        hit = self.columns.get(table.lower(), {}).get(name.lower())
+        return (real_table, hit[0], hit[1]) if hit else None
+
+    def measure(self, name: str) -> tuple[str, str] | None:
+        """Return ``(home_table, measure)`` or None."""
+        hit = self.measures.get(name.lower())
+        return (hit[1], hit[0]) if hit else None
+
+    def any_column_named(self, name: str) -> bool:
+        """True if any table has a column with this name."""
+        low = name.lower()
+        return any(low in cols for cols in self.columns.values())
+
+
+_SYSTEM_TABLE = re.compile(r"^[HRU]\$")
+_FIELDS_CACHE: dict[str, tuple[tuple[float, int], ModelFields]] = {}
+
+
+def model_fields(info: dict) -> ModelFields:
+    """Index the open file's model, cached until its DataModel changes."""
+    dm_path = os.path.join(info["work_dir"], "DataModel")
+    stat = os.stat(dm_path)
+    stamp = (stat.st_mtime, stat.st_size)
+    cached = _FIELDS_CACHE.get(dm_path)
+    if cached and cached[0] == stamp:
+        return cached[1]
+
+    from pbix_mcp.formats.model_reader import ModelReader
+
+    reader = ModelReader(info["path"], work_dir=info["work_dir"])
+    index = ModelFields()
+    for row in reader.schema:
+        table, column = row["TableName"], row["ColumnName"]
+        if _SYSTEM_TABLE.match(table):
+            continue  # VertiPaq's own H$ / R$ / U$ structures, not model tables
+        index.tables.setdefault(table.lower(), table)
+        if column.startswith("RowNumber-"):
+            continue
+        index.columns.setdefault(table.lower(), {})[column.lower()] = (column, row["DataType"])
+        if row.get("IsHidden"):
+            index.hidden.add((table, column))
+    for row in reader.dax_measures:
+        index.tables.setdefault(row["TableName"].lower(), row["TableName"])
+        index.measures[row["Name"].lower()] = (row["Name"], row["TableName"])
+    _FIELDS_CACHE[dm_path] = (stamp, index)
+    return index
+
+
+# ---------------------------------------------------------------------------
+# Static DAX validation
+# ---------------------------------------------------------------------------
+
+_FUNCTIONS = {name.upper() for name, _ in FUNCTION_CATALOG}
+_NAME = r"(?:[^\]]|\]\])*"
+_REF_RE = re.compile(
+    rf"(?P<qt>'(?:[^']|'')+')\s*\[(?P<c1>{_NAME})\]"
+    rf"|(?P<ut>\b[A-Za-z_][\w]*)\s*\[(?P<c2>{_NAME})\]"
+    rf"|(?P<dot>\.)?\[(?P<c3>{_NAME})\]"
+    r"|(?P<tbl>'(?:[^']|'')+')"
+)
+_CALL_RE = re.compile(r"(?<![\w.'\]])([A-Za-z_][\w.]*)\s*\(")
+_VAR_RE = re.compile(r"\bVAR\s+([A-Za-z_][\w]*)", re.IGNORECASE)
+
+
+def _strip_comments_and_strings(expr: str) -> tuple[str, list[str], list[str]]:
+    """Blank out comments and string literals, keeping offsets.
+
+    Returns the masked text, the string literal contents, and structural
+    errors (unterminated strings, quoted names or block comments).
+    """
+    out: list[str] = []
+    strings: list[str] = []
+    errors: list[str] = []
+    i, n = 0, len(expr)
+    while i < n:
+        ch = expr[i]
+        two = expr[i:i + 2]
+        if two in ("//", "--"):
+            end = expr.find("\n", i)
+            end = n if end == -1 else end
+            out.append(" " * (end - i))
+            i = end
+        elif two == "/*":
+            end = expr.find("*/", i + 2)
+            if end == -1:
+                errors.append("Unterminated /* block comment.")
+                end = n - 2
+            out.append(" " * (end + 2 - i))
+            i = end + 2
+        elif ch == '"':
+            j = i + 1
+            buf: list[str] = []
+            while j < n:
+                if expr[j] == '"':
+                    if j + 1 < n and expr[j + 1] == '"':
+                        buf.append('"')
+                        j += 2
+                        continue
+                    break
+                buf.append(expr[j])
+                j += 1
+            if j >= n:
+                errors.append('Unterminated string literal (missing closing ").')
+            strings.append("".join(buf))
+            out.append('"' + " " * max(j - i - 1, 0) + ('"' if j < n else ""))
+            i = j + 1
+        elif ch == "'":
+            j = i + 1
+            while j < n:
+                if expr[j] == "'":
+                    if j + 1 < n and expr[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            if j >= n:
+                errors.append("Unterminated quoted table name (missing closing ').")
+            out.append(expr[i:j + 1])
+            i = j + 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out), strings, errors
+
+
+def _check_brackets(masked: str) -> list[str]:
+    """Report unbalanced (), {} and [] outside strings and quoted names.
+
+    ``masked`` must already have complete ``[name]`` references blanked, so
+    any '[' or ']' left over is a broken reference.
+    """
+    pairs = {")": "(", "}": "{"}
+    stack: list[tuple[str, int]] = []
+    in_quote = False
+    for pos, ch in enumerate(masked):
+        if ch == "'":
+            in_quote = not in_quote
+            continue
+        if in_quote:
+            continue
+        if ch == "[":
+            return [f"Unclosed '[' at position {pos}."]
+        if ch == "]":
+            return [f"Unexpected ']' at position {pos}."]
+        if ch in "({":
+            stack.append((ch, pos))
+        elif ch in ")}":
+            if not stack or stack[-1][0] != pairs[ch]:
+                return [f"Unexpected '{ch}' at position {pos}."]
+            stack.pop()
+    return [f"Unclosed '{ch}' opened at position {pos}." for ch, pos in stack[:3]]
+
+
+def _unquote(name: str) -> str:
+    return name[1:-1].replace("''", "'")
+
+
+def validate_dax(expression: str, fields: ModelFields) -> tuple[list[str], list[str]]:
+    """Statically check a DAX measure expression against the model.
+
+    Returns ``(errors, warnings)``. Errors are mistakes Power BI would reject;
+    warnings are things worth a second look. The check is static: it cannot
+    prove the measure returns the intended number.
+    """
+    if not expression or not expression.strip():
+        return ["Expression is empty."], []
+
+    masked, strings, errors = _strip_comments_and_strings(expression)
+    if errors:
+        return errors, []
+
+    # Bracket balance, with column names blanked so ')' inside [..] is ignored.
+    no_names = re.sub(rf"\[{_NAME}\]", lambda m: " " * len(m.group(0)), masked)
+    errors.extend(_check_brackets(no_names))
+    if errors:
+        return errors, []
+
+    warnings: list[str] = []
+    variables = {v.lower() for v in _VAR_RE.findall(masked)}
+    virtual = {s.lower() for s in strings}  # ADDCOLUMNS / SELECTCOLUMNS names
+
+    no_quotes = re.sub(r"'(?:[^']|'')*'", lambda m: " " * len(m.group(0)), no_names)
+    for name in _CALL_RE.findall(no_quotes):
+        upper = name.upper()
+        if upper in _FUNCTIONS or upper in {"VAR", "RETURN", "IN", "NOT"}:
+            continue
+        if name.lower() in variables:
+            errors.append(f"'{name}' is a variable, not a function.")
+        else:
+            errors.append(f"Unknown DAX function '{name}'.")
+
+    for m in _REF_RE.finditer(masked):
+        if m.group("tbl"):
+            table = _unquote(m.group("tbl"))
+            if table.lower() not in fields.tables:
+                errors.append(f"Unknown table '{table}'.")
+            continue
+        if m.group("qt") or m.group("ut"):
+            table = _unquote(m.group("qt")) if m.group("qt") else m.group("ut")
+            name = (m.group("c1") if m.group("qt") else m.group("c2")).replace("]]", "]")
+            if table.lower() not in fields.tables:
+                if table.lower() in variables:
+                    warnings.append(f"{table}[{name}] reads a column of a table variable.")
+                else:
+                    errors.append(f"Unknown table '{table}' in {table}[{name}].")
+                continue
+            if fields.column(table, name) or fields.measure(name):
+                continue
+            if name.lower() in virtual:
+                continue
+            errors.append(f"Table '{fields.tables[table.lower()]}' has no column or measure [{name}].")
+            continue
+        if m.group("dot"):
+            continue  # Dates[Date].[Year] style variation reference
+        name = m.group("c3").replace("]]", "]")
+        if fields.measure(name) or name.lower() in virtual:
+            continue
+        if fields.any_column_named(name):
+            warnings.append(
+                f"[{name}] is a column, not a measure: it only works inside a row context. "
+                "Prefer Table[Column] for columns.")
+            continue
+        errors.append(f"Unknown measure or column [{name}].")
+
+    return _dedupe(errors), _dedupe(warnings)
+
+
+def _dedupe(items: list[str]) -> list[str]:
+    return list(dict.fromkeys(items))
+
+
+# ---------------------------------------------------------------------------
+# Field references and visual bindings
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Field:
+    """A resolved model field ready to bind into a visual."""
+
+    kind: str  # "column" | "measure"
+    table: str
+    name: str
+    data_type: str = ""
+
+    @property
+    def query_ref(self) -> str:
+        return f"{self.table}.{self.name}"
+
+    @property
+    def label(self) -> str:
+        return f"'{self.table}'[{self.name}]" if self.kind == "column" else f"[{self.name}]"
+
+
+_FIELD_RE = re.compile(r"^\s*(?:'(?P<qt>(?:[^']|'')+)'|(?P<ut>[^\[\]']+?))?\s*\[(?P<name>(?:[^\]]|\]\])+)\]\s*$")
+
+
+def resolve_field(ref: str, fields: ModelFields) -> Field:
+    """Resolve ``Table[Column]``, ``'My Table'[Column]`` or ``[Measure]``."""
+    m = _FIELD_RE.match(ref or "")
+    if not m:
+        raise ValueError(
+            f"Cannot read field reference {ref!r}. Use Table[Column], 'Table name'[Column] or [Measure].")
+    table = m.group("qt").replace("''", "'") if m.group("qt") else (m.group("ut") or "").strip()
+    name = m.group("name").replace("]]", "]")
+    if table:
+        hit = fields.column(table, name)
+        if hit:
+            return Field("column", hit[0], hit[1], hit[2])
+        measure = fields.measure(name)
+        if measure and table.lower() in fields.tables:
+            return Field("measure", measure[0], measure[1])
+        if table.lower() not in fields.tables:
+            raise ValueError(f"Unknown table '{table}'. Call pbix_list_fields to see the tables.")
+        raise ValueError(f"Table '{fields.tables[table.lower()]}' has no column or measure [{name}].")
+    measure = fields.measure(name)
+    if measure:
+        return Field("measure", measure[0], measure[1])
+    owners = [fields.tables[t] for t, cols in fields.columns.items() if name.lower() in cols]
+    if owners:
+        hint = ", ".join(f"'{t}'[{name}]" for t in owners[:3])
+        raise ValueError(f"[{name}] is a column, not a measure. Qualify it with its table: {hint}.")
+    raise ValueError(f"Unknown measure [{name}]. Call pbix_list_fields to see the measures.")
+
+
+@dataclass(frozen=True)
+class VisualSpec:
+    """How a friendly chart type maps onto Power BI's visual and roles."""
+
+    visual_type: str
+    category_role: str | None
+    value_role: str | None
+    legend_role: str | None = None
+    size: tuple[int, int] = (600, 400)
+
+
+VISUALS: dict[str, VisualSpec] = {
+    "card": VisualSpec("card", None, "Values", size=(300, 150)),
+    "multi_row_card": VisualSpec("multiRowCard", None, "Values", size=(400, 250)),
+    "bar": VisualSpec("clusteredBarChart", "Category", "Y", "Series"),
+    "stacked_bar": VisualSpec("barChart", "Category", "Y", "Series"),
+    "column": VisualSpec("clusteredColumnChart", "Category", "Y", "Series"),
+    "stacked_column": VisualSpec("columnChart", "Category", "Y", "Series"),
+    "line": VisualSpec("lineChart", "Category", "Y", "Series"),
+    "area": VisualSpec("areaChart", "Category", "Y", "Series"),
+    "stacked_area": VisualSpec("stackedAreaChart", "Category", "Y", "Series"),
+    "pie": VisualSpec("pieChart", "Category", "Y", size=(450, 350)),
+    "donut": VisualSpec("donutChart", "Category", "Y", size=(450, 350)),
+    "table": VisualSpec("tableEx", None, "Values"),
+    "matrix": VisualSpec("pivotTable", "Rows", "Values", "Columns"),
+    "slicer": VisualSpec("slicer", "Values", None, size=(250, 200)),
+}
+
+
+def _as_list(value: str | list[str] | None) -> list[str]:
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, list):
+                    return [str(v) for v in parsed]
+            except json.JSONDecodeError:
+                pass  # "[Measure]" is a field reference, not JSON
+        return [text]
+    return [str(v) for v in value]
+
+
+def build_visual_config(spec: VisualSpec, category: list[Field], values: list[Field],
+                        legend: list[Field], title: str = "") -> dict:
+    """Build the ``singleVisual`` config Desktop writes for this binding."""
+    sources: dict[str, str] = {}
+    select: list[dict] = []
+    projections: dict[str, list[dict]] = {}
+
+    def source_for(table: str) -> str:
+        if table not in sources:
+            base = re.sub(r"[^a-z]", "", table.lower())[:1] or "t"
+            alias, n = base, 1
+            while alias in sources.values():
+                n += 1
+                alias = f"{base}{n}"
+            sources[table] = alias
+        return sources[table]
+
+    def add(role: str, fld: Field, active: bool = False) -> None:
+        kind = "Column" if fld.kind == "column" else "Measure"
+        if not any(s["Name"] == fld.query_ref for s in select):
+            select.append({
+                kind: {"Expression": {"SourceRef": {"Source": source_for(fld.table)}}, "Property": fld.name},
+                "Name": fld.query_ref,
+            })
+        proj = {"queryRef": fld.query_ref}
+        if active:
+            proj["active"] = True
+        projections.setdefault(role, []).append(proj)
+
+    # Desktop (Report Server, Jan 2026) marks grouping fields active: chart
+    # axes, slicer fields and matrix rows/columns; never values or a series.
+    for fld in category:
+        add(spec.category_role, fld, active=True)
+    for fld in values:
+        add(spec.value_role, fld)
+    for fld in legend:
+        add(spec.legend_role, fld, active=spec.legend_role == "Columns")
+
+    single: dict[str, Any] = {
+        "visualType": spec.visual_type,
+        "projections": projections,
+        "prototypeQuery": {
+            "Version": 2,
+            "From": [{"Name": a, "Entity": t, "Type": 0} for t, a in sources.items()],
+            "Select": select,
+        },
+    }
+    if title:
+        literal = "'" + title.replace("'", "''") + "'"
+        single["vcObjects"] = {"title": [{"properties": {
+            "show": {"expr": {"Literal": {"Value": "true"}}},
+            "text": {"expr": {"Literal": {"Value": literal}}},
+        }}]}
+    return {"singleVisual": single}
+
+
+def check_binding(chart: str, spec: VisualSpec, category: list[Field], values: list[Field],
+                  legend: list[Field]) -> None:
+    """Raise ValueError when the fields don't fit the chart type."""
+    if chart in ("card", "multi_row_card", "table"):
+        if not values:
+            raise ValueError(f"A {chart} needs at least one field in 'values'.")
+        if chart == "card" and (len(values) != 1 or values[0].kind != "measure"):
+            raise ValueError("A card shows exactly one measure in 'values', e.g. values=['[Total Sales]'].")
+        if category or legend:
+            raise ValueError(f"A {chart} takes only 'values'.")
+        return
+    if chart == "slicer":
+        if len(category) != 1 or category[0].kind != "column" or values or legend:
+            raise ValueError("A slicer takes exactly one column in 'category', e.g. category='dimBranches[Region]'.")
+        return
+    if chart == "matrix":
+        if not category and not legend:
+            raise ValueError("A matrix needs 'category' (rows) and/or 'legend' (columns).")
+        if not values:
+            raise ValueError("A matrix needs at least one field in 'values'.")
+    else:
+        if len(category) != 1:
+            raise ValueError(f"A {chart} chart needs exactly one column in 'category'.")
+        if not values:
+            raise ValueError(f"A {chart} chart needs at least one measure in 'values'.")
+        if len(legend) > 1 or (legend and spec.legend_role is None):
+            raise ValueError(f"A {chart} chart takes at most one 'legend' column." if spec.legend_role
+                             else f"A {chart} chart has no legend.")
+        if legend and len(values) > 1:
+            raise ValueError("Use either several 'values' or one 'legend', not both.")
+    for fld in category + legend:
+        if fld.kind == "measure":
+            raise ValueError(f"{fld.label} is a measure; 'category' and 'legend' need columns.")
+
+
+_GAP = 20
+
+
+def free_position(page: dict, width: int, height: int, x: int = -1, y: int = -1) -> tuple[int, int]:
+    """Top-most, then left-most free slot for a ``width`` x ``height`` visual.
+
+    Candidates are the page corner and the right of / below each existing
+    visual, so new visuals fill rows left to right. A fixed ``x`` or ``y``
+    (>= 0) is kept. The page may grow downwards; it never grows sideways.
+    """
+    page_w = page.get("width", 1280)
+    boxes = [(vc.get("x", 0), vc.get("y", 0), vc.get("width", 0), vc.get("height", 0))
+             for vc in page.get("visualContainers", [])]
+    candidates = {(_GAP, _GAP)}
+    for bx, by, bw, bh in boxes:
+        candidates.add((bx + bw + _GAP, by))
+        candidates.add((bx, by + bh + _GAP))
+        candidates.add((_GAP, by + bh + _GAP))
+    if x >= 0:
+        candidates = {(x, cy) for _, cy in candidates}
+    if y >= 0:
+        candidates = {(cx, y) for cx, _ in candidates}
+
+    def fits(cx: float, cy: float) -> bool:
+        if cx + width > page_w:
+            return False
+        return all(cx + width + _GAP <= bx or bx + bw + _GAP <= cx or
+                   cy + height + _GAP <= by or by + bh + _GAP <= cy for bx, by, bw, bh in boxes)
+
+    for cy, cx in sorted((cy, cx) for cx, cy in candidates):
+        if fits(cx, cy):
+            return int(cx), int(cy)
+    bottom = max((by + bh for _, by, _, bh in boxes), default=0)
+    return (x if x >= 0 else _GAP), int(bottom + _GAP)
+
+
+def _filter_label(expr: dict) -> str:
+    """``Table[Field]`` for a filter's column, measure or hierarchy level."""
+    target = expr.get("Column") or expr.get("Measure")
+    if target:
+        entity = ((target.get("Expression") or {}).get("SourceRef") or {}).get("Entity")
+        return f"{entity}[{target.get('Property')}]"
+    level = expr.get("HierarchyLevel")
+    if level:
+        hier = (level.get("Expression") or {}).get("Hierarchy") or {}
+        entity = ((hier.get("Expression") or {}).get("SourceRef") or {}).get("Entity")
+        return f"{entity}[{hier.get('Hierarchy')}].[{level.get('Level')}]"
+    return "(another field)"
+
+
+def active_report_filters(layout: dict) -> list[str]:
+    """Return ``Table[Column]`` labels of report-level filters with a condition."""
+    try:
+        raw = layout.get("filters") or "[]"
+        filters = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, json.JSONDecodeError):
+        return []
+    labels = []
+    for flt in filters or []:
+        if not flt.get("filter"):
+            continue
+        labels.append(_filter_label(flt.get("expression") or {}))
+    return labels
+
+
+# ---------------------------------------------------------------------------
+# Tools
+# ---------------------------------------------------------------------------
+
+def _ok(message: str, **kwargs) -> str:
+    return ToolResponse.ok(message, **kwargs).to_text()
+
+
+def _error(message: str, code: str = "AUTHORING_INVALID") -> str:
+    return ToolResponse.error(message, code).to_text()
+
+
+def _server():
+    from pbix_mcp import server
+    return server
+
+
+def pbix_list_fields(alias: str, table: str = "", search: str = "") -> str:
+    """List tables with their columns and measures, names only, compactly.
+
+    Use this before writing a measure or building a chart: refer to columns
+    as Table[Column] ('Quoted name'[Column] when the table name has spaces)
+    and to measures as [Measure].
+
+    Args:
+        alias: The alias of the open file
+        table: Optional table name to list only that table
+        search: Optional text; only fields whose name contains it are listed
+    """
+    try:
+        fields = model_fields(_server()._ensure_open(alias))
+    except Exception as exc:  # noqa: BLE001 - reported to the client
+        return _error(str(exc), "FILE_NOT_OPEN")
+    needle = search.lower()
+    lines = []
+    for low, real in sorted(fields.tables.items()):
+        if table and low != table.lower():
+            continue
+        cols = [f"{c} ({t})" for c, t in sorted(fields.columns.get(low, {}).values())
+                if needle in c.lower() and (real, c) not in fields.hidden]
+        meas = sorted(m for m, home in fields.measures.values() if home == real and needle in m.lower())
+        if needle and not cols and not meas:
+            continue
+        lines.append(f"## {real}")
+        if cols:
+            lines.append("columns: " + ", ".join(cols))
+        if meas:
+            lines.append("measures: " + ", ".join(f"[{m}]" for m in meas))
+    if not lines:
+        return _error(f"No table matches {table!r}." if table else "No fields matched.", "NOT_FOUND")
+    return _ok("\n".join(lines))
+
+
+def pbix_validate_dax(alias: str, expression: str) -> str:
+    """Check a DAX measure expression without changing the file.
+
+    Catches unbalanced brackets, unterminated strings, unknown functions and
+    unknown tables, columns or measures. It does not prove the number is
+    right. Function names are checked against Power BI Desktop's catalog;
+    Report Server's Desktop can lag a few of the newest functions.
+
+    Args:
+        alias: The alias of the open file
+        expression: The DAX expression (without "Name =")
+    """
+    try:
+        fields = model_fields(_server()._ensure_open(alias))
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), "FILE_NOT_OPEN")
+    errors, warnings = validate_dax(expression, fields)
+    if errors:
+        return ToolResponse.error("DAX check failed:\n- " + "\n- ".join(errors), "DAX_INVALID",
+                                  warnings=warnings).to_text()
+    return _ok("DAX check passed.", warnings=warnings)
+
+
+def pbix_add_measure(alias: str, table: str, name: str, expression: str,
+                     format_string: str = "", description: str = "") -> str:
+    """Add a DAX measure after checking it against the model.
+
+    Nothing is written if the check fails; fix the reported problems and
+    call again. Put measures in the model's measure table if it has one.
+
+    Args:
+        alias: The alias of the open file
+        table: Table to hold the measure, e.g. "_measures"
+        name: Measure name, unique in the model
+        expression: DAX expression (without "Name ="), e.g. "SUM(fact[amount])"
+        format_string: Optional, e.g. "#,0", "#,0.00", "0.0%"
+        description: Optional description shown in Power BI
+    """
+    srv = _server()
+    try:
+        fields = model_fields(srv._ensure_open(alias))
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), "FILE_NOT_OPEN")
+    if table.lower() not in fields.tables:
+        return _error(f"Unknown table '{table}'. Call pbix_list_fields to see the tables.", "NOT_FOUND")
+    if fields.measure(name):
+        return _error(f"A measure named [{name}] already exists. Use pbix_update_measure to change it.",
+                      "MEASURE_EXISTS")
+    if fields.column(table, name):
+        return _error(f"Table '{table}' already has a column named [{name}]. Pick another name.",
+                      "NAME_TAKEN")
+    errors, warnings = validate_dax(expression, fields)
+    if errors:
+        return ToolResponse.error("Measure not added. DAX check failed:\n- " + "\n- ".join(errors),
+                                  "DAX_INVALID", warnings=warnings).to_text()
+    result = json.loads(srv.pbix_datamodel_add_measure(
+        alias, fields.tables[table.lower()], name, expression,
+        format_string=format_string, description=description))
+    result.setdefault("warnings", [])
+    result["warnings"] = warnings + list(result["warnings"] or [])
+    return json.dumps(result, ensure_ascii=False)
+
+
+def pbix_update_measure(alias: str, name: str, expression: str = "", format_string: str = "") -> str:
+    """Change an existing measure's DAX and/or format string, after checking the DAX.
+
+    Args:
+        alias: The alias of the open file
+        name: Existing measure name
+        expression: New DAX expression; empty keeps the current one
+        format_string: New format string; empty keeps the current one
+    """
+    srv = _server()
+    try:
+        fields = model_fields(srv._ensure_open(alias))
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), "FILE_NOT_OPEN")
+    hit = fields.measure(name)
+    if not hit:
+        return _error(f"No measure named [{name}]. Use pbix_add_measure to create it.", "NOT_FOUND")
+    warnings: list[str] = []
+    if expression:
+        errors, warnings = validate_dax(expression, fields)
+        if errors:
+            return ToolResponse.error("Measure not changed. DAX check failed:\n- " + "\n- ".join(errors),
+                                      "DAX_INVALID", warnings=warnings).to_text()
+    if not expression and not format_string:
+        return _error("Nothing to change: give an expression and/or a format_string.")
+    result = json.loads(srv.pbix_datamodel_modify_measure(
+        alias, hit[1], new_expression=expression, new_format_string=format_string))
+    result["warnings"] = warnings + list(result.get("warnings") or [])
+    return json.dumps(result, ensure_ascii=False)
+
+
+def pbix_add_chart(alias: str, page_index: int, chart: str,
+                   values: list[str] | str | None = None,
+                   category: str = "", legend: str = "", title: str = "",
+                   x: int = -1, y: int = -1, width: int = 0, height: int = 0,
+                   sort_by: str = "", sort_direction: str = "desc") -> str:
+    """Add a chart, card, table, matrix or slicer bound to model fields.
+
+    Charts: card, multi_row_card, bar, stacked_bar, column, stacked_column,
+    line, area, stacked_area, pie, donut, table, matrix, slicer.
+
+    Fields: columns as Table[Column] ('Table name'[Column] if it has spaces),
+    measures as [Measure]. Examples:
+      card:   values=["[Total Amount]"]
+      bar:    category="dimBranches[Region]", values=["[Total Amount]"]
+      line:   category="Dates[Date]", values=["[Total Amount]"], legend="dimSegments[Segment name]"
+      matrix: category="dimBranches[Branch name]" (rows), legend="Dates[Year]" (columns), values=[...]
+      table:  values=["dimBranches[Branch name]", "[Total Amount]"]
+      slicer: category="dimBranches[Region]"
+
+    Leave x/y at -1 to place it below the page's existing visuals; the page
+    grows if needed. Report-level filters apply to every visual, so the
+    numbers shown can differ from an unfiltered pbix_evaluate_dax result.
+
+    Args:
+        alias: The alias of the open file
+        page_index: Zero-based page index (see pbix_get_pages)
+        chart: One of the chart names above
+        values: Measures (or columns, for table/multi_row_card) to show
+        category: Axis / rows / slicer column
+        legend: Series column (charts) or columns of a matrix
+        title: Optional visual title
+        x: Left position in pixels, -1 = automatic
+        y: Top position in pixels, -1 = automatic
+        width: Width in pixels, 0 = default for the chart
+        height: Height in pixels, 0 = default for the chart
+        sort_by: Optional field of the visual to sort by, e.g. "[Total Amount]"
+        sort_direction: "desc" (default) or "asc"
+    """
+    srv = _server()
+    spec = VISUALS.get((chart or "").strip().lower())
+    if spec is None:
+        return _error(f"Unknown chart {chart!r}. Use one of: {', '.join(VISUALS)}.")
+    try:
+        info = srv._ensure_open(alias)
+        fields = model_fields(info)
+        cat = [resolve_field(r, fields) for r in _as_list(category)]
+        vals = [resolve_field(r, fields) for r in _as_list(values)]
+        leg = [resolve_field(r, fields) for r in _as_list(legend)]
+        check_binding(chart.strip().lower(), spec, cat, vals, leg)
+    except ValueError as exc:
+        return _error(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), "FILE_NOT_OPEN")
+
+    layout = srv._get_layout(info["work_dir"])
+    sections = (layout or {}).get("sections", [])
+    if not 0 <= page_index < len(sections):
+        return _error(f"Page index {page_index} out of range (0..{len(sections) - 1}).", "NOT_FOUND")
+    page = sections[page_index]
+    w, h = width or spec.size[0], height or spec.size[1]
+    if x < 0 or y < 0:
+        x, y = free_position(page, w, h, x, y)
+
+    # Grow the page BEFORE adding: pbix_add_visual clamps a visual that
+    # overflows the page back inside it, on top of whatever is there.
+    notes = []
+    if y + h + 20 > page.get("height", 720):
+        page["height"] = int(y + h + 20)
+        srv._set_layout(info["work_dir"], layout)
+        notes.append(f"Page height extended to {page['height']}px to fit the visual.")
+
+    config = build_visual_config(spec, cat, vals, leg, title)
+    if sort_by:
+        try:
+            sort_by = resolve_field(sort_by, fields).query_ref
+        except ValueError as exc:
+            return _error(f"sort_by: {exc}")
+    result = json.loads(srv.pbix_add_visual(alias, page_index, spec.visual_type, x, y, w, h,
+                                            json.dumps(config, ensure_ascii=False),
+                                            sort_by=sort_by, sort_direction=sort_direction))
+    if not result.get("success"):
+        return json.dumps(result, ensure_ascii=False)
+
+    layout = srv._get_layout(info["work_dir"])
+    filters = active_report_filters(layout)
+    if filters:
+        notes.append("Report-level filters apply to this visual: " + ", ".join(filters) + ".")
+    result["message"] = result["message"] + ("\n" + "\n".join(notes) if notes else "")
+    return json.dumps(result, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# Curated server
+# ---------------------------------------------------------------------------
+
+class WorkspaceError(ValueError):
+    """A path outside the configured workspace was requested."""
+
+
+def _inside(workspace: str, name: str) -> str:
+    """Resolve ``name`` inside ``workspace`` or raise WorkspaceError."""
+    root = os.path.realpath(workspace)
+    target = os.path.realpath(os.path.join(root, name))
+    try:
+        inside = os.path.commonpath([root, target]) == root
+    except ValueError:  # Windows: different drives
+        inside = False
+    if not inside or target == root:
+        raise WorkspaceError(f"{name!r} is outside the workspace folder.")
+    return target
+
+
+def make_file_tools(workspace: str) -> list[Callable[..., str]]:
+    """File tools whose paths are confined to ``workspace``."""
+
+    def pbix_list_files() -> str:
+        """List the .pbix files in the workspace folder."""
+        root = os.path.realpath(workspace)
+        names = sorted(
+            os.path.relpath(os.path.join(d, f), root)
+            for d, _, files in os.walk(root) for f in files if f.lower().endswith(".pbix"))
+        return _ok("\n".join(names) if names else "No .pbix files in the workspace.")
+
+    def pbix_open(file_name: str, alias: str = "") -> str:
+        """Open a .pbix from the workspace folder for editing.
+
+        Args:
+            file_name: File name relative to the workspace (see pbix_list_files)
+            alias: Short name to refer to the file in later calls
+        """
+        try:
+            path = _inside(workspace, file_name)
+            if not os.path.isfile(path):
+                return _error(f"{file_name} not found. Call pbix_list_files.", "NOT_FOUND")
+            return _server().pbix_open(path, alias)
+        except WorkspaceError as exc:
+            return _error(str(exc), "PATH_REFUSED")
+        except Exception as exc:  # noqa: BLE001 - base tool raises on bad files
+            return _error(str(exc), "OPEN_FAILED")
+
+    def pbix_save(alias: str, file_name: str, overwrite: bool = False) -> str:
+        """Save the open file as a new .pbix in the workspace folder.
+
+        Saving under a new name is the safe default: open the result in Power
+        BI Desktop for Report Server to review it before replacing anything.
+
+        Args:
+            alias: The alias of the open file
+            file_name: Output file name relative to the workspace, ending in .pbix
+            overwrite: Replace an existing file of that name (a backup is kept)
+        """
+        try:
+            path = _inside(workspace, file_name)
+        except WorkspaceError as exc:
+            return _error(str(exc), "PATH_REFUSED")
+        if not path.lower().endswith(".pbix"):
+            return _error("file_name must end in .pbix.")
+        if os.path.exists(path) and not overwrite:
+            return _error(f"{file_name} exists. Pick a new name or pass overwrite=true.", "FILE_EXISTS")
+        try:
+            return _server().pbix_save(alias, path, overwrite=overwrite, backup=True)
+        except Exception as exc:  # noqa: BLE001
+            return _error(str(exc), "SAVE_FAILED")
+
+    return [pbix_list_files, pbix_open, pbix_save]
+
+
+# Tools re-exported unchanged from the full server.
+PASSTHROUGH_TOOLS = (
+    "pbix_close", "pbix_list_open", "pbix_list_tables", "pbix_get_pages",
+    "pbix_get_page_visuals", "pbix_add_page", "pbix_move_visual", "pbix_remove_visual",
+    "pbix_format_visual", "pbix_datamodel_remove_measure",
+)
+EVAL_TOOLS = ("pbix_evaluate_dax",)
+AUTHORING_TOOLS = (pbix_list_fields, pbix_validate_dax, pbix_add_measure, pbix_update_measure, pbix_add_chart)
+
+INSTRUCTIONS = """\
+Edits Power BI .pbix files in one workspace folder. Workflow:
+1. pbix_list_files, then pbix_open.
+2. pbix_list_fields to learn table, column and measure names.
+3. pbix_add_measure (DAX is checked before anything is written).
+4. pbix_get_pages, then pbix_add_chart (or pbix_add_page first).
+5. pbix_save under a NEW file name; a person reviews it in Power BI Desktop.
+Columns are Table[Column] ('Table name'[Column] with spaces); measures are [Measure].
+"""
+
+
+def build_authoring_server(workspace: str, include_eval: bool = True, **settings: Any):
+    """Create a FastMCP server exposing only the curated authoring tools."""
+    from mcp.server.fastmcp import FastMCP
+
+    srv = _server()
+    registered = {t.name: t for t in srv.mcp._tool_manager.list_tools()}
+    app = FastMCP("pbix-mcp-authoring", instructions=INSTRUCTIONS, **settings)
+
+    for name in PASSTHROUGH_TOOLS + (EVAL_TOOLS if include_eval else ()):
+        tool = registered[name]
+        app.add_tool(tool.fn, name=name, description=tool.description, annotations=tool.annotations)
+    from mcp.types import ToolAnnotations
+
+    reads = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+    writes = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+    for fn in make_file_tools(workspace) + list(AUTHORING_TOOLS):
+        read_only = fn.__name__ in ("pbix_list_files", "pbix_list_fields", "pbix_validate_dax", "pbix_open")
+        app.add_tool(fn, name=fn.__name__, annotations=reads if read_only else writes)
+    return app
