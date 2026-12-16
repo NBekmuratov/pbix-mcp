@@ -36,7 +36,7 @@ than an unfiltered `pbix_evaluate_dax` result.
 ## Run it
 
 ```bash
-pip install "pbix-mcp @ git+https://github.com/NBekmuratov/pbix-mcp@claude/kind-feynman-199b95"
+pip install "pbix-mcp @ git+https://github.com/NBekmuratov/pbix-mcp@main"
 ```
 
 stdio (Claude Desktop, `mcpo`, any stdio client):
