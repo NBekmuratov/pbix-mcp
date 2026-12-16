@@ -35,7 +35,7 @@ on the same local port (it prints the URL and token).
 The window uses Microsoft Edge WebView2, which ships with Windows 10 and 11.
 The app listens on 127.0.0.1 only, on a random port, behind a random token.
 
-Settings live in `%LOCALAPPDATA%\pbix-studio\`. Secrets (the DemirMind API
+Settings live in `%LOCALAPPDATA%\pbix-studio\`. Secrets (the Open WebUI API
 key, a PostgreSQL password) go to Windows Credential Manager, never into a
 settings file.
 
@@ -91,8 +91,8 @@ with is replaced on the first refresh rather than kept.
 
 ## AI assistant
 
-The **AI assistant** tab, next to **Build**, sends requests to **DemirMind**,
-the bank's Open WebUI server, through its API.
+The **AI assistant** tab, next to **Build**, sends requests to your
+Open WebUI server through its API.
 
 ### Connect
 
@@ -107,9 +107,10 @@ the bank's Open WebUI server, through its API.
    - `/api/chat/completions`
 2. Each user creates a key: **Settings → Account → API Keys**.
 3. In Studio, click **⚙** on the AI tab and fill in:
+   - a display name, if the server has an in-house name;
    - the URL;
    - the key;
-   - if DemirMind uses a certificate from the bank's own CA, the path to that
+   - if the server uses a certificate from an internal CA, the path to that
      CA's `.pem`.
 4. Click **Save and test**. It lists the models the key can use.
 
@@ -142,7 +143,7 @@ The model needs native tool calling. With llama.cpp, start the server with
 
 ### What leaves the machine
 
-Studio sends DemirMind:
+Studio sends Open WebUI:
 
 - your messages;
 - table, column and measure names;

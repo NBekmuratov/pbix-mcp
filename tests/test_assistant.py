@@ -1,4 +1,4 @@
-"""The Studio's AI assistant: DemirMind client parsing and the tool loop."""
+"""The Studio's AI assistant: OpenWebUI client parsing and the tool loop."""
 
 from __future__ import annotations
 
@@ -9,12 +9,12 @@ import httpx
 import pytest
 
 from pbix_mcp import server
-from pbix_mcp.assistant import Assistant, AssistantError, DemirMind, tool_specs
+from pbix_mcp.assistant import Assistant, AssistantError, OpenWebUI, tool_specs
 from pbix_mcp.studio import Studio
 
 
-def _client(handler) -> DemirMind:
-    dm = DemirMind("http://owui.test", "sk-test")
+def _client(handler) -> OpenWebUI:
+    dm = OpenWebUI("http://owui.test", "sk-test")
     dm.http = httpx.Client(base_url="http://owui.test", transport=httpx.MockTransport(handler),
                            headers={"Authorization": "Bearer sk-test"})
     return dm
@@ -22,9 +22,9 @@ def _client(handler) -> DemirMind:
 
 def test_client_requires_url_and_key():
     with pytest.raises(AssistantError, match="URL and API key"):
-        DemirMind("", "sk")
+        OpenWebUI("", "sk")
     with pytest.raises(AssistantError, match="URL and API key"):
-        DemirMind("http://x", "")
+        OpenWebUI("http://x", "")
 
 
 def test_models_put_presets_first_and_count_knowledge():
@@ -32,13 +32,13 @@ def test_models_put_presets_first_and_count_knowledge():
         assert req.headers["authorization"] == "Bearer sk-test"
         return httpx.Response(200, json={"data": [
             {"id": "deepseek", "name": "deepseek"},
-            {"id": "analyst", "name": "DemirMind Analyst",
+            {"id": "analyst", "name": "Analyst",
              "info": {"base_model_id": "deepseek", "meta": {"knowledge": [{"id": "kb1"}, {"id": "kb2"}]}}},
         ]})
 
     models = _client(handler).models()
     assert [m["id"] for m in models] == ["analyst", "deepseek"]
-    assert models[0] == {"id": "analyst", "name": "DemirMind Analyst", "preset_of": "deepseek", "knowledge": 2}
+    assert models[0] == {"id": "analyst", "name": "Analyst", "preset_of": "deepseek", "knowledge": 2}
 
 
 def test_knowledge_and_search_requests():
@@ -82,7 +82,7 @@ def test_tool_specs_drop_alias_and_add_search(tmp_path):
     assert set(fns) == names - {"search_knowledge"}
 
 
-class FakeDemirMind:
+class FakeOpenWebUI:
     """Scripted stand-in: search, then add a measure, then answer."""
 
     def __init__(self, plan):
@@ -128,7 +128,7 @@ def _wait(asst, alias, timeout=60):
 
 def test_loop_runs_tools_on_the_open_report(studio, monkeypatch):
     st, alias = studio
-    fake = FakeDemirMind([
+    fake = FakeOpenWebUI([
         ("search_knowledge", {"query": "sales"}),
         ("pbix_add_measure", {"table": "Sales", "name": "Total Sales", "expression": "SUM(Sales[Amount])"}),
         ("pbix_nope", {}),
@@ -166,9 +166,9 @@ def test_loop_reports_errors_and_validates_input(studio, monkeypatch):
     with pytest.raises(AssistantError, match="Choose a model"):
         asst.send(alias, "", "hi")
 
-    class Broken(FakeDemirMind):
+    class Broken(FakeOpenWebUI):
         def chat(self, model, messages, tools):
-            raise AssistantError("DemirMind answered 500: boom")
+            raise AssistantError("OpenWebUI answered 500: boom")
 
     monkeypatch.setattr(asst, "client", lambda: Broken([]))
     asst.send(alias, "m", "hi")

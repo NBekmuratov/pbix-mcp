@@ -336,7 +336,7 @@ class Studio:
     def close(self, alias: str, force: bool = False) -> dict:
         return self._tool(_srv().pbix_close(alias, force=force))
 
-    # -- AI assistant (DemirMind / Open WebUI) -----------------------------
+    # -- AI assistant (Open WebUI) ----------------------------------------
 
     @property
     def assistant(self):

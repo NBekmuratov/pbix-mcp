@@ -8,7 +8,7 @@ frontier model and a poor fit for a local one. This module adds:
   table / column / measure names) run BEFORE a measure is written. The base
   ``pbix_datamodel_add_measure`` accepts any text, so a typo would surface
   only when Power BI Desktop opens the file.
-* Simple field references (``dimBranches[Region]``, ``[Measure]``) resolved
+* Simple field references (``Stores[Region]``, ``[Measure]``) resolved
   against the model and turned into the binding JSON Desktop writes.
 * ``build_authoring_server``: a separate FastMCP instance exposing ~20
   curated tools, with every file path confined to one workspace folder.
@@ -454,7 +454,7 @@ def check_binding(chart: str, spec: VisualSpec, category: list[Field], values: l
         return
     if chart == "slicer":
         if len(category) != 1 or category[0].kind != "column" or values or legend:
-            raise ValueError("A slicer takes exactly one column in 'category', e.g. category='dimBranches[Region]'.")
+            raise ValueError("A slicer takes exactly one column in 'category', e.g. category='Stores[Region]'.")
         return
     if chart == "matrix":
         if not category and not legend:
@@ -726,11 +726,11 @@ def pbix_add_chart(alias: str, page_index: int, chart: str,
     Fields: columns as Table[Column] ('Table name'[Column] if it has spaces),
     measures as [Measure]. Examples:
       card:   values=["[Total Amount]"]
-      bar:    category="dimBranches[Region]", values=["[Total Amount]"]
+      bar:    category="Stores[Region]", values=["[Total Amount]"]
       line:   category="Dates[Date]", values=["[Total Amount]"], legend="dimSegments[Segment name]"
-      matrix: category="dimBranches[Branch name]" (rows), legend="Dates[Year]" (columns), values=[...]
-      table:  values=["dimBranches[Branch name]", "[Total Amount]"]
-      slicer: category="dimBranches[Region]"
+      matrix: category="Stores[Store name]" (rows), legend="Dates[Year]" (columns), values=[...]
+      table:  values=["Stores[Store name]", "[Total Amount]"]
+      slicer: category="Stores[Region]"
 
     Leave x/y at -1 to place it below the page's existing visuals; the page
     grows if needed. Report-level filters apply to every visual, so the
@@ -821,7 +821,7 @@ def pbix_add_calculated_table(alias: str, name: str, expression: str) -> str:
 
     Works on large models: only the tables the expression references are read.
     Example: name="Sales by Region", expression=
-    'SUMMARIZECOLUMNS(dimBranches[Region], "Amount", SUM(fact[amount]))'.
+    'SUMMARIZECOLUMNS(Stores[Region], "Amount", SUM(fact[amount]))'.
 
     Args:
         alias: The alias of the open file
@@ -870,8 +870,8 @@ def pbix_add_calculated_column(alias: str, table: str, name: str, expression: st
 def pbix_add_relationship(alias: str, from_column: str, to_column: str, both_directions: bool = False) -> str:
     """Relate a many-side column to a one-side (unique) column, computed in place.
 
-    Example: from_column="factMoneyTransfers[sender_branch_code]",
-    to_column="dimBranches[Branch code]". The relationship is created inactive
+    Example: from_column="Sales[store_code]",
+    to_column="Stores[Store code]". The relationship is created inactive
     when an active path already connects the two tables (use USERELATIONSHIP).
 
     Args:

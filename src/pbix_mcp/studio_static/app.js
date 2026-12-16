@@ -1076,7 +1076,7 @@ function stopPainter() {
 
 $("#btn-model").addEventListener("click", () => openModel());
 
-/* ---------------- AI assistant (DemirMind) ---------------- */
+/* ---------------- AI assistant (Open WebUI) ---------------- */
 
 const AI = { polling: null, seen: 0 };
 
@@ -1162,18 +1162,20 @@ $("#ai-clear").addEventListener("click", async () => { await api("/api/ai/reset"
 
 $("#ai-settings").addEventListener("click", async () => {
   const st = await api("/api/settings");
-  const url = el("input", { type: "text", value: st.owui_url || "", placeholder: "https://demirmind.bank.local", style: "width:100%" });
+  const url = el("input", { type: "text", value: st.owui_url || "", placeholder: "https://openwebui.example.internal", style: "width:100%" });
   const key = el("input", { type: "password", placeholder: st.has_owui_api_key ? "•••••• saved — type to replace" : "sk-…", style: "width:100%" });
-  const ca = el("input", { type: "text", value: st.owui_ca_bundle || "", placeholder: "Optional: path to the bank's CA certificate (.pem)", style: "width:100%" });
+  const ca = el("input", { type: "text", value: st.owui_ca_bundle || "", placeholder: "Optional: path to your CA certificate (.pem)", style: "width:100%" });
+  const label = el("input", { type: "text", value: st.owui_name || "Open WebUI", style: "width:100%" });
   const msg = el("div", {});
-  modal("DemirMind connection", el("div", {},
+  modal(`${st.owui_name || "Open WebUI"} connection`, el("div", {},
+    el("label", { class: "field-label" }, "Display name", label),
     el("label", { class: "field-label" }, "Open WebUI URL", url),
     el("label", { class: "field-label" }, "API key (Settings → Account → API Keys in Open WebUI)", key),
     el("label", { class: "field-label" }, "CA certificate", ca),
     el("p", { class: "muted" }, `The key is stored in ${st.secret_store}, never in a settings file.`), msg), [
     el("button", { class: "ghost", onclick: closeModal }, "Cancel"),
     el("button", { class: "primary", onclick: async () => {
-      const body = { owui_url: url.value.trim(), owui_ca_bundle: ca.value.trim() };
+      const body = { owui_url: url.value.trim(), owui_ca_bundle: ca.value.trim(), owui_name: label.value.trim() || "Open WebUI" };
       if (key.value.trim()) body.owui_api_key = key.value.trim();
       await api("/api/settings", body);
       try { const { models } = await api("/api/ai/models"); closeModal(); toast(`Connected: ${models.length} model(s).`); loadModels(); }

@@ -5,7 +5,7 @@ import: the rows are written into the model, like Power BI Desktop's Load, and
 the table's Power Query (M) is the same shape Desktop writes, so Refresh in
 Power BI Desktop (Report Server) re-reads the source:
 
-* PostgreSQL native SQL, the shape the bank's reports use::
+* PostgreSQL native SQL, the shape Desktop writes::
 
       let
           Source = Value.NativeQuery(PostgreSQL.Database("host:5432", "dwh"), "SELECT ...", null,

@@ -1,4 +1,4 @@
-"""AI assistant for the open report, through an Open WebUI ("DemirMind") server.
+"""AI assistant for the open report, through an Open WebUI server.
 
 The model runs in Open WebUI; the tools run here, on the open .pbix:
 
@@ -44,7 +44,7 @@ user sees each change on the canvas; nothing is saved until the user clicks Save
 Rules:
 1. Use exact names from pbix_list_fields. Columns are Table[Column] ('Table name'[Column] with spaces);
    measures are [Measure].
-2. Follow the bank's definitions in the knowledge passages below and from search_knowledge; reuse an
+2. Follow the organization's definitions in the knowledge passages below and from search_knowledge; reuse an
    existing measure with the same meaning instead of adding a duplicate.
 3. If a DAX check fails, fix exactly what it reports and try again.
 4. Never put table rows in your answer. Report what you changed, briefly.
@@ -58,14 +58,16 @@ class AssistantError(RuntimeError):
     """Configuration or server problem; the message is for the user."""
 
 
-class DemirMind:
+class OpenWebUI:
     """Minimal Open WebUI client for the assistant."""
 
-    def __init__(self, url: str, api_key: str, ca_bundle: str = "", timeout: float = 600.0) -> None:
+    def __init__(self, url: str, api_key: str, ca_bundle: str = "", timeout: float = 600.0,
+                 name: str = "Open WebUI") -> None:
         import httpx
 
+        self.name = name or "Open WebUI"
         if not url or not api_key:
-            raise AssistantError("Set the DemirMind (Open WebUI) URL and API key in Settings.")
+            raise AssistantError(f"Set the {self.name} URL and API key in Settings.")
         self.http = httpx.Client(base_url=url.rstrip("/"), timeout=timeout, verify=ca_bundle or True,
                                  headers={"Authorization": f"Bearer {api_key}"})
 
@@ -73,14 +75,14 @@ class DemirMind:
         try:
             r = self.http.request(method, path, **kw)
         except Exception as exc:  # noqa: BLE001 - network errors carry the useful text
-            raise AssistantError(f"Cannot reach DemirMind: {exc}") from exc
+            raise AssistantError(f"Cannot reach {self.name}: {exc}") from exc
         if r.status_code >= 400:
             try:
                 detail = r.json().get("detail", r.text)
             except ValueError:
                 detail = r.text
             hint = " (check the API key, and that API keys are enabled)" if r.status_code in (401, 403) else ""
-            raise AssistantError(f"DemirMind answered {r.status_code}: {str(detail)[:300]}{hint}")
+            raise AssistantError(f"{self.name} answered {r.status_code}: {str(detail)[:300]}{hint}")
         return r.json()
 
     def models(self) -> list[dict]:
@@ -125,7 +127,7 @@ class DemirMind:
         try:
             return cast("dict", data["choices"][0]["message"])
         except (KeyError, IndexError, TypeError) as exc:
-            raise AssistantError(f"Unexpected answer from DemirMind: {str(data)[:300]}") from exc
+            raise AssistantError(f"Unexpected answer from {self.name}: {str(data)[:300]}") from exc
 
 
 def tool_specs(workspace: str) -> tuple[list[dict], dict[str, Any]]:
@@ -148,7 +150,7 @@ def tool_specs(workspace: str) -> tuple[list[dict], dict[str, Any]]:
         fns[name] = tool.fn
     specs.append({"type": "function", "function": {
         "name": "search_knowledge",
-        "description": "Search DemirMind's knowledge bases (data definitions, KPI methodology) for this preset.",
+        "description": "Search the knowledge bases (data definitions, KPI methodology) for this preset.",
         "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}})
     return specs, fns
 
@@ -175,9 +177,10 @@ class Assistant:
         self.conversations: dict[str, Conversation] = {}
         self._tools: tuple[list[dict], dict] | None = None
 
-    def client(self) -> DemirMind:
+    def client(self) -> OpenWebUI:
         st = self.studio.settings
-        return DemirMind(st.get("owui_url"), st.secret("owui_api_key"), st.get("owui_ca_bundle") or "")
+        return OpenWebUI(st.get("owui_url"), st.secret("owui_api_key"), st.get("owui_ca_bundle") or "",
+                         name=st.get("owui_name") or "Open WebUI")
 
     def models(self) -> list[dict]:
         return self.client().models()
@@ -216,7 +219,7 @@ class Assistant:
         pages = ", ".join(f"{p['index']}: {p['name']}" for p in state["pages"])
         knowledge = ""
         if passages:
-            knowledge = "Knowledge passages retrieved for the latest message (DemirMind):\n" + "\n".join(
+            knowledge = "Knowledge passages retrieved for the latest message:\n" + "\n".join(
                 f"[{i + 1}] ({p['source']}) {p['text'][:1200]}" for i, p in enumerate(passages))
         return SYSTEM.format(file=state["file"], pages=pages or "(none)", knowledge=knowledge)
 
@@ -255,7 +258,7 @@ class Assistant:
         except Exception as exc:  # noqa: BLE001 - shown in the panel
             conv.status, conv.error = "error", str(exc)
 
-    def _execute(self, alias: str, call: dict, fns: dict, client: DemirMind, collections: list[str]) -> str:
+    def _execute(self, alias: str, call: dict, fns: dict, client: OpenWebUI, collections: list[str]) -> str:
         fn = (call.get("function") or {})
         name = fn.get("name", "")
         try:

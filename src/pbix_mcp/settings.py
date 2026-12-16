@@ -18,6 +18,7 @@ from typing import Any, cast
 SERVICE = "pbix-studio"
 SECRET_NAMES = ("owui_api_key", "pg_password")
 DEFAULTS: dict[str, Any] = {
+    "owui_name": "Open WebUI",  # how the app names the server, e.g. the in-house name
     "owui_url": "",
     "owui_model": "",
     "assistant_eval": False,

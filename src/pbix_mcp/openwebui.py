@@ -55,7 +55,7 @@ _CROSS_FILTER: dict[Any, str] = {1: "single", 2: "both"}
 _CARDINALITY: dict[Any, str] = {1: "one", 2: "many"}
 
 SYSTEM_PROMPT = """\
-You build and edit Power BI reports (.pbix) for the bank's analysts through the pbix-mcp tools.
+You build and edit Power BI reports (.pbix) for analysts through the pbix-mcp tools.
 
 Rules:
 1. Before writing a measure, search the attached knowledge base for an existing measure with the same meaning and

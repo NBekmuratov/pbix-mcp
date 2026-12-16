@@ -10,7 +10,7 @@ llama.cpp, Ollama or vLLM behind Open WebUI:
 |---|---|---|
 | Tools | 134 | 22 |
 | Tool schema | ~33K tokens | ~5.4K tokens |
-| Visual binding | raw `prototypeQuery` JSON | `category="dimBranches[Region]"`, `values=["[Total]"]` |
+| Visual binding | raw `prototypeQuery` JSON | `category="Stores[Region]"`, `values=["[Total]"]` |
 | DAX written to a measure | any text, unchecked | checked first: brackets, strings, functions, tables, columns, measures |
 | File paths | anywhere the process can reach | one workspace folder |
 | Transport | stdio | stdio or Streamable HTTP with a bearer token |
@@ -91,7 +91,7 @@ prints once; it sets an HttpOnly cookie. Without a token it listens on
 | Model | Click a measure to edit its DAX and format; "+ measure" on a table to add one. DAX is checked before saving. The Model button adds calculated tables, calculated columns and relationships; clicking a column edits its format, description, visibility, summarization and sort-by column |
 | Format | Title, background, border, data labels, legend, axis titles, font size; the format painter copies one visual's formatting onto others (Esc to stop) |
 | Theme | Charts use the report theme's data colors |
-| AI assistant | The AI tab talks to DemirMind (Open WebUI) presets; see [desktop-app.md](desktop-app.md#ai-assistant) |
+| AI assistant | The AI tab talks to Open WebUI models and presets; see [desktop-app.md](desktop-app.md#ai-assistant) |
 | Save | Save as a new .pbix in the workspace |
 
 Values are computed with the page's default slicer selections and the
