@@ -1,9 +1,9 @@
 """Settings for the desktop app: plain values in a JSON file, secrets in the OS keyring.
 
-Secrets (the Open WebUI API key, a Report Server password) go to Windows
+Secrets (the Open WebUI API key, the PostgreSQL password) go to Windows
 Credential Manager through ``keyring`` and never into the JSON file. Where no
 keyring backend exists they come from environment variables
-(``PBIX_STUDIO_OWUI_API_KEY``, ``PBIX_STUDIO_PBIRS_PASSWORD``) and a value set in
+(``PBIX_STUDIO_OWUI_API_KEY``, ``PBIX_STUDIO_PG_PASSWORD``) and a value set in
 the app is kept in memory for the session only.
 """
 
@@ -15,16 +15,17 @@ import sys
 import threading
 
 SERVICE = "pbix-studio"
-SECRET_NAMES = ("owui_api_key", "pbirs_password")
+SECRET_NAMES = ("owui_api_key", "pg_password")
 DEFAULTS = {
     "owui_url": "",
     "owui_model": "",
-    "pbirs_url": "",
-    "pbirs_auth": "windows" if sys.platform == "win32" else "ntlm",
-    "pbirs_username": "",
-    "pbirs_verify_tls": True,
-    "publish_folder": "",
     "assistant_eval": False,
+    "owui_ca_bundle": "",
+    "pg_host": "",
+    "pg_port": 5432,
+    "pg_database": "",
+    "pg_user": "",
+    "recent": [],
 }
 
 

@@ -1894,6 +1894,18 @@ def evaluate_row_context_column(
     # start with "$" resolves T[Tag] fine and is blank on every row because
     # that is the CORRECT answer -- the source QlikView list box shows nothing
     # either. Refusing it sent callers hunting a naming bug that did not exist.
+    #
+    # A one-row, one-column table is its value in DAX: STARTOFMONTH('Dates'[Date])
+    # in a calculated column yields that date. The engine hands back the table
+    # (a list of row dicts); stored as-is it became a String column of Python
+    # reprs and crashed the rebuild's key checks (unhashable type: 'list').
+    values = [dax_engine._scalarize(v) for v in values]
+    bad = next((i for i, v in enumerate(values) if isinstance(v, (list, dict, set, tuple))), None)
+    if bad is not None:
+        return None, (
+            "returns a table with several values on row "
+            f"{bad + 1}; a calculated column needs one value per row "
+            "(Power BI: \"A table of multiple values was supplied where a single value was expected\")")
     return values, None
 
 

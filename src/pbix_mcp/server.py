@@ -9820,6 +9820,22 @@ def _identity_maps(conn: sqlite3.Connection) -> tuple[dict, dict]:
     return fwd, rev
 
 
+def _restore_partition_queries(dm_path: str, queries: dict[str, str]) -> None:
+    """Put back each surviving table's Power Query after a rebuild.
+
+    Only M (Type 4) partitions of tables that still exist are touched; a table
+    the edit removed is skipped, and a table the edit just created keeps the
+    builder's query (the caller may set its source afterwards).
+    """
+    def _apply(conn: sqlite3.Connection) -> None:
+        for name, query in queries.items():
+            conn.execute(
+                "UPDATE [Partition] SET QueryDefinition = ? WHERE Type = 4 AND TableID = "
+                "(SELECT ID FROM [Table] WHERE Name = ? AND ModelID = 1)", (query, name))
+        conn.commit()
+    _modify_metadata_only(dm_path, _apply)
+
+
 def _snapshot_carryable_metadata(conn: sqlite3.Connection) -> dict:
     """Capture the model metadata a from-scratch rebuild would discard.
 
@@ -10143,6 +10159,19 @@ def _rebuild_datamodel(
 
         _AMO_TO_TYPE = {2: "String", 6: "Int64", 8: "Double", 9: "DateTime",
                         10: "Decimal", 11: "Boolean"}
+
+        # Every M (import) partition's Power Query, by table name. The builder
+        # re-creates each table with an embedded-data query, so without this
+        # a rebuild cut every table off its source: Refresh in Desktop then
+        # reloaded the frozen snapshot instead of the database.
+        partition_queries = {
+            r["TableName"]: r["QueryDefinition"]
+            for r in conn.execute(
+                "SELECT t.Name AS TableName, p.QueryDefinition FROM [Partition] p "
+                "JOIN [Table] t ON t.ID = p.TableID WHERE t.ModelID = 1 AND p.Type = 4 "
+                "AND p.QueryDefinition IS NOT NULL AND p.QueryDefinition != '' "
+                "AND t.Name NOT LIKE 'H$%' AND t.Name NOT LIKE 'R$%' AND t.Name NOT LIKE 'U$%'")
+        }
 
         # Get all existing user tables
         tables = []
@@ -10526,6 +10555,9 @@ def _rebuild_datamodel(
     if carry_snapshot:
         lost_metadata.extend(
             _restore_carryable_metadata(dm_path, carry_snapshot))
+
+    if partition_queries:
+        _restore_partition_queries(dm_path, partition_queries)
 
     # Restore hidden-ness, format strings, sort-by targets, summarize-by,
     # data categories and field order. The builder writes defaults for all of

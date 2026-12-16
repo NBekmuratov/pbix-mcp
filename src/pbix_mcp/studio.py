@@ -240,33 +240,58 @@ class StudioError(Exception):
 
 
 class Studio:
-    """Workspace-bound editor state and operations."""
+    """Editor state and operations.
 
-    def __init__(self, workspace: str) -> None:
+    Server mode works inside one workspace folder (paths are relative to it).
+    Desktop mode (``desktop=True``) opens and saves any local path the user
+    picked in a native dialog, and keeps a recent-files list.
+    """
+
+    def __init__(self, workspace: str, desktop: bool = False, settings: Any = None) -> None:
         self.workspace = os.path.realpath(workspace)
+        self.desktop = desktop
+        if settings is None:
+            from pbix_mcp.settings import Settings
+
+            settings = Settings(os.path.join(self.workspace, ".pbix-studio-settings.json")) if not desktop \
+                else Settings()
+        self.settings = settings
         self.lock = threading.RLock()  # layout and model edits
         self.engine_lock = threading.RLock()  # DAX engine (shared cached context)
         self._data_cache: dict[tuple, dict] = {}
         self._temp_seq = 0
+        self.jobs: dict[str, dict] = {}
         self.list_files, self.open_tool, self.save_tool = authoring.make_file_tools(self.workspace)
 
     # -- files ------------------------------------------------------------
 
+    def _opened(self) -> dict[str, str]:
+        out = {}
+        for alias, info in _srv()._open_files.items():
+            path = os.path.realpath(info["path"])
+            if self.desktop:
+                out[path] = alias
+            elif path.startswith(self.workspace + os.sep):
+                out[os.path.relpath(path, self.workspace)] = alias
+        return out
+
     def files(self) -> dict:
-        srv = _srv()
+        if self.desktop:
+            recent = [p for p in self.settings.get("recent") or [] if os.path.isfile(p)]
+            return {"files": recent, "open": self._opened(), "desktop": True}
         root = self.workspace
         names = sorted(
             os.path.relpath(os.path.join(d, f), root)
             for d, _, fs in os.walk(root) for f in fs if f.lower().endswith(".pbix"))
-        opened = {}
-        for alias, info in srv._open_files.items():
-            path = os.path.realpath(info["path"])
-            if path.startswith(root + os.sep):
-                opened[os.path.relpath(path, root)] = alias
-        return {"files": names, "open": opened}
+        return {"files": names, "open": self._opened(), "desktop": False}
+
+    def _remember(self, path: str) -> None:
+        recent = [path] + [p for p in (self.settings.get("recent") or []) if p != path]
+        self.settings.update({"recent": recent[:12]})
 
     def open(self, file_name: str) -> dict:
-        already = self.files()["open"].get(file_name)
+        key = os.path.realpath(file_name) if self.desktop else file_name
+        already = self._opened().get(key)
         if already:
             return {"alias": already}
         alias = re.sub(r"[^A-Za-z0-9_]+", "_", os.path.splitext(os.path.basename(file_name))[0])[:40] or "report"
@@ -275,13 +300,136 @@ class Studio:
         while alias in srv._open_files:
             n += 1
             alias = f"{base}_{n}"
-        result = json.loads(self.open_tool(file_name, alias))
+        if self.desktop:
+            if not key.lower().endswith(".pbix") or not os.path.isfile(key):
+                raise StudioError(f"Not a .pbix file: {file_name}")
+            try:
+                result = json.loads(srv.pbix_open(key, alias))
+            except Exception as exc:  # noqa: BLE001
+                raise StudioError(str(exc)) from exc
+            if result.get("success"):
+                self._remember(key)
+        else:
+            result = json.loads(self.open_tool(file_name, alias))
         if not result.get("success"):
             raise StudioError(result.get("message", "Could not open the file."))
         return {"alias": alias}
 
     def save(self, alias: str, file_name: str, overwrite: bool) -> dict:
-        return self._tool(self.save_tool(alias, file_name, overwrite))
+        if not self.desktop:
+            return self._tool(self.save_tool(alias, file_name, overwrite))
+        path = os.path.realpath(file_name)
+        if not path.lower().endswith(".pbix"):
+            raise StudioError("Save as a .pbix file.")
+        if os.path.exists(path) and not overwrite:
+            raise StudioError(f"{path} exists. Pick another name or confirm overwriting it.")
+        try:
+            result = self._tool(_srv().pbix_save(alias, path, overwrite=overwrite, backup=True))
+        except StudioError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise StudioError(str(exc)) from exc
+        self._remember(path)
+        return result
+
+    def close(self, alias: str, force: bool = False) -> dict:
+        return self._tool(_srv().pbix_close(alias, force=force))
+
+    # -- background jobs --------------------------------------------------
+
+    def start_job(self, label: str, fn, *args) -> dict:
+        import uuid
+
+        job_id = uuid.uuid4().hex[:12]
+        self.jobs[job_id] = {"id": job_id, "label": label, "status": "running", "message": "", "result": None}
+
+        def run():
+            try:
+                self.jobs[job_id]["result"] = _jsonable(fn(*args))
+                self.jobs[job_id]["status"] = "done"
+            except Exception as exc:  # noqa: BLE001 - reported to the UI
+                self.jobs[job_id].update(status="error", message=str(exc))
+
+        threading.Thread(target=run, daemon=True).start()
+        return {"job": job_id}
+
+    def job(self, job_id: str) -> dict:
+        if job_id not in self.jobs:
+            raise StudioError("Unknown job.")
+        return self.jobs[job_id]
+
+    # -- data sources -----------------------------------------------------
+
+    def _pg(self, body: dict):
+        from pbix_mcp import datasources as ds
+
+        conn = {k: body.get(k) or self.settings.get(f"pg_{k}") for k in ("host", "port", "database", "user")}
+        password = body.get("password") or self.settings.secret("pg_password")
+        if not conn["host"] or not conn["database"] or not conn["user"]:
+            raise StudioError("Fill in the server, database and user.")
+        if body.get("remember"):
+            self.settings.update({f"pg_{k}": v for k, v in conn.items()} |
+                                 ({"pg_password": password} if password else {}))
+        return ds.PostgresSource(str(conn["host"]), int(conn["port"] or 5432), str(conn["database"]),
+                                 str(conn["user"]), password or "")
+
+    def source(self, kind: str, body: dict) -> dict:
+        """Preview a source without changing the report."""
+        from pbix_mcp import datasources as ds
+
+        try:
+            if kind == "postgres-test":
+                return {"version": self._pg(body).test()}
+            if kind == "postgres-tables":
+                return {"tables": self._pg(body).tables()}
+            if kind == "postgres-preview":
+                return self._pg(body).run(body.get("sql", ""), max_rows=ds.PREVIEW_ROWS).preview()
+            if kind == "excel-sheets":
+                return {"sheets": ds.excel_sheets(self._local_path(body.get("path", "")))}
+            if kind == "excel-preview":
+                return ds.excel_table(self._local_path(body.get("path", "")), body.get("sheet", ""),
+                                      max_rows=ds.PREVIEW_ROWS).preview()
+            if kind == "enter-preview":
+                return ds.entered_table(body.get("columns") or [], body.get("rows") or []).preview()
+        except ds.DataSourceError as exc:
+            raise StudioError(str(exc)) from exc
+        raise StudioError(f"Unknown source action {kind!r}.")
+
+    def _local_path(self, path: str) -> str:
+        if self.desktop:
+            return os.path.realpath(path)
+        try:
+            return authoring._inside(self.workspace, path)
+        except authoring.WorkspaceError as exc:
+            raise StudioError(str(exc)) from exc
+
+    def import_source(self, body: dict) -> dict:
+        """Start loading a source into the open report as a new or replaced table."""
+        from pbix_mcp import datasources as ds
+
+        alias, kind, table = body.get("alias", ""), body.get("kind", ""), (body.get("table") or "").strip()
+        self._info(alias)
+        if not table:
+            raise StudioError("Name the new table.")
+
+        def load():
+            if kind == "postgres":
+                data = self._pg(body).run(body.get("sql", ""), max_rows=int(body.get("max_rows") or ds.DEFAULT_MAX_ROWS))
+            elif kind == "excel":
+                data = ds.excel_table(self._local_path(body.get("path", "")), body.get("sheet", ""))
+            elif kind == "enter":
+                data = ds.entered_table(body.get("columns") or [], body.get("rows") or [])
+            else:
+                raise StudioError(f"Unknown source {kind!r}.")
+            with self.lock, self.engine_lock:
+                result = ds.import_table(alias, table, data)
+                _srv()._dax_cache.pop(alias, None)
+                self._data_cache.clear()
+            return {"message": result.get("message", "").split("\n")[0], "rows": len(data.rows),
+                    "truncated": data.truncated, "notes": data.notes,
+                    "warnings": result.get("warnings", [])}
+
+        return self.start_job(f"Load {table}", load)
 
     # -- state ------------------------------------------------------------
 
@@ -322,7 +470,8 @@ class Studio:
             })
         _, skipped = simple_filters(layout.get("filters"))
         return {
-            "alias": alias, "file": os.path.relpath(info["path"], self.workspace),
+            "alias": alias, "path": os.path.realpath(info["path"]),
+            "file": os.path.realpath(info["path"]) if self.desktop else os.path.relpath(info["path"], self.workspace),
             "modified": bool(info.get("modified")), "version": self.version(alias), "pages": pages,
             "report_filters": authoring.active_report_filters(layout), "unapplied_filters": skipped,
         }
@@ -701,6 +850,12 @@ def build_studio_routes(studio: Studio):
                 return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
         return handler
 
+    def endpoint_kind(fn):
+        async def handler(request: Request):
+            kind = request.path_params["kind"]
+            return await endpoint(lambda q, b: fn(kind, b))(request)
+        return handler
+
     def q_int(q, name):
         try:
             return int(q[name])
@@ -739,4 +894,12 @@ def build_studio_routes(studio: Studio):
               methods=["POST"]),
         Route("/api/page/add", endpoint(lambda q, b: studio.add_page(b["alias"], b.get("name", ""))),
               methods=["POST"]),
+        Route("/api/close", endpoint(lambda q, b: studio.close(b.get("alias", ""), bool(b.get("force")))),
+              methods=["POST"]),
+        Route("/api/source/import", endpoint(lambda q, b: studio.import_source(b)), methods=["POST"]),
+        Route("/api/source/{kind}", endpoint_kind(studio.source), methods=["POST"]),
+        Route("/api/job", endpoint(lambda q, b: studio.job(q.get("id", "")))),
+        Route("/api/settings", endpoint(lambda q, b: studio.settings.public())),
+        Route("/api/settings", endpoint(lambda q, b: (studio.settings.update(b), studio.settings.public())[1]),
+              methods=["POST"], name="save-settings"),
     ]
