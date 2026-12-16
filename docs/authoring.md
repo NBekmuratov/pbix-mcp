@@ -14,6 +14,7 @@ llama.cpp, Ollama or vLLM behind Open WebUI:
 | DAX written to a measure | any text, unchecked | checked first: brackets, strings, functions, tables, columns, measures |
 | File paths | anywhere the process can reach | one workspace folder |
 | Transport | stdio | stdio or Streamable HTTP with a bearer token |
+| Visual editor | none | pbix Studio at `/studio` (see below) |
 | Password extraction, sensitivity-label stripping | available | not registered |
 
 ## Tools
@@ -62,6 +63,43 @@ header get 421 (DNS-rebinding protection).
 - Open WebUI on another machine: `--host 0.0.0.0 --allowed-host <this-host>:8765`.
   The server refuses a non-local bind without `PBIX_MCP_TOKEN`. Run it under a
   service account that can read only the workspace folder.
+
+## Studio: the web editor
+
+Over HTTP the same process also serves **pbix Studio** at `/studio`, a local
+web editor working on the same open files as the MCP tools. A change a model
+makes through Open WebUI appears in the browser within 3 seconds, and the
+reverse.
+
+```bash
+pbix-studio --workspace D:\pbix-work
+```
+
+`pbix-studio` is `pbix-mcp-authoring --transport streamable-http
+--open-browser`. With `PBIX_MCP_TOKEN` set, open the `/studio?token=...` URL it
+prints once; it sets an HttpOnly cookie. Without a token it listens on
+127.0.0.1 only.
+
+| Area | What works |
+|---|---|
+| Canvas | Every page at its real size; page tabs, hidden pages in italics |
+| Native visuals | card, multi-row card, bar / column / line / area (clustered, stacked, 100%), pie, donut, table, matrix, slicer (list or date range), text box, drawn with values from the DAX engine |
+| Custom visuals, groups, images | Labelled boxes listing their fields; they can be moved, resized and deleted |
+| Layout | Drag to move, drag the corner to resize (10 px grid), Delete key or button to remove; the page grows to fit |
+| Build | Pick a chart type, drag fields from the Data pane into Axis / Legend / Values. Drop a measure on the canvas for a card, a column for a table. Selecting a supported visual loads its fields; Apply replaces it in place |
+| Model | Click a measure to edit its DAX and format; "+ measure" on a table to add one. DAX is checked before saving |
+| Save | Save as a new .pbix in the workspace |
+
+Values are computed with the page's default slicer selections and the
+report / page filters that are simple value lists (`In`). Other filter kinds
+are listed, not applied, so a number can differ from Desktop. A matrix
+preview uses its first row and first column field only.
+
+Timings on a 300 MB model with a 3.3M-row fact table: the layout shows in
+about 4 s. The first data on a page waits for the one-time model load (about
+2.5 minutes); later pages take about a minute. Adding a measure takes about
+11 s and a chart of it about 5 s: measure edits patch the loaded model in
+place instead of reloading it.
 
 ## Connect Open WebUI
 

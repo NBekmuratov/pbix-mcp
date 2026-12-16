@@ -1,0 +1,192 @@
+"""pbix Studio: the web editor's API and auth, on a small builder model."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from pbix_mcp import server
+from pbix_mcp.studio import Studio, build_studio_routes, simple_filters
+
+
+@pytest.fixture
+def client(tmp_path):
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from pbix_mcp.builder import PBIXBuilder
+
+    b = PBIXBuilder("Studio")
+    b.add_table("Region", [
+        {"name": "RegionID", "data_type": "Int64"},
+        {"name": "Name", "data_type": "String"},
+    ], rows=[{"RegionID": 1, "Name": "North"}, {"RegionID": 2, "Name": "South"}])
+    b.add_table("Sales", [
+        {"name": "RegionID", "data_type": "Int64"},
+        {"name": "Product", "data_type": "String"},
+        {"name": "Amount", "data_type": "Double"},
+    ], rows=[{"RegionID": 1, "Product": "A", "Amount": 10.0},
+             {"RegionID": 1, "Product": "B", "Amount": 5.0},
+             {"RegionID": 2, "Product": "A", "Amount": 7.0}])
+    b.add_relationship("Sales", "RegionID", "Region", "RegionID")
+    b.add_measure("Sales", "Total", "SUM(Sales[Amount])", format_string="#,0.00")
+    b.save(str(tmp_path / "report.pbix"))
+
+    app = Starlette(routes=build_studio_routes(Studio(str(tmp_path))))
+    with TestClient(app) as c:
+        yield c
+    for alias in [a for a, info in server._open_files.items() if str(tmp_path) in info["path"]]:
+        server.pbix_close(alias, force=True)
+
+
+def _open(client) -> str:
+    r = client.post("/api/open", json={"file": "report.pbix"})
+    assert r.status_code == 200, r.text
+    return r.json()["alias"]
+
+
+def _add(client, alias, **body):
+    r = client.post("/api/visual/add", json={"alias": alias, "page": 0, **body})
+    assert r.status_code == 200, r.text
+    state = client.get(f"/api/state?alias={alias}").json()
+    return state["pages"][0]["visuals"][-1]
+
+
+def _data(client, alias, visual):
+    r = client.get(f"/api/data?alias={alias}&page=0&index={visual['index']}")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_ui_is_served(client):
+    assert "pbix Studio" in client.get("/studio").text
+    assert client.get("/studio/static/app.js").status_code == 200
+
+
+def test_files_open_and_state(client):
+    assert client.get("/api/files").json()["files"] == ["report.pbix"]
+    alias = _open(client)
+    assert _open(client) == alias  # opening again reuses the alias
+    state = client.get(f"/api/state?alias={alias}").json()
+    assert state["file"] == "report.pbix" and state["pages"]
+    fields = client.get(f"/api/fields?alias={alias}").json()["tables"]
+    sales = next(t for t in fields if t["name"] == "Sales")
+    assert sales["measures"] == ["Total"]
+    assert client.post("/api/open", json={"file": "../x.pbix"}).status_code == 400
+
+
+def test_card_chart_table_slicer_data(client):
+    alias = _open(client)
+    card = _add(client, alias, chart="card", values=["[Total]"])
+    assert _data(client, alias, card)["items"][0] == {"label": "Total", "value": 22.0, "format": "#,0.00"}
+
+    bar = _add(client, alias, chart="bar", category="Region[Name]", values=["[Total]"])
+    chart = _data(client, alias, bar)
+    assert chart["kind"] == "chart"
+    assert dict(zip(chart["categories"], chart["series"][0]["values"])) == {"North": 15.0, "South": 7.0}
+
+    stacked = _add(client, alias, chart="stacked_column", category="Region[Name]", values=["[Total]"],
+                   legend="Sales[Product]")
+    data = _data(client, alias, stacked)
+    by_series = {s["name"]: dict(zip(data["categories"], s["values"])) for s in data["series"]}
+    assert by_series["A"] == {"North": 10.0, "South": 7.0} and by_series["B"]["North"] == 5.0
+
+    table = _add(client, alias, chart="table", values=["Region[Name]", "[Total]"])
+    rows = _data(client, alias, table)["rows"]
+    assert sorted(rows) == [["North", 15.0], ["South", 7.0]]
+
+    matrix = _add(client, alias, chart="matrix", category="Region[Name]", legend="Sales[Product]",
+                  values=["[Total]"])
+    grid = _data(client, alias, matrix)
+    assert grid["columns"] == ["Name", "A · Total", "B · Total"]
+    assert ["North", 10.0, 5.0] in grid["rows"]
+
+    slicer = _add(client, alias, chart="slicer", category="Sales[Product]")
+    assert _data(client, alias, slicer)["values"] == ["A", "B"]
+
+
+def test_move_keeps_cached_data_and_grows_page(client):
+    alias = _open(client)
+    card = _add(client, alias, chart="card", values=["[Total]"])
+    first = _data(client, alias, card)
+    r = client.post("/api/visual/move", json={"alias": alias, "page": 0, "index": card["index"],
+                                              "box": {"x": 40, "y": 2000, "width": 300, "height": 150}})
+    assert r.status_code == 200, r.text
+    page = client.get(f"/api/state?alias={alias}").json()["pages"][0]
+    moved = page["visuals"][card["index"]]
+    assert (moved["x"], moved["y"]) == (40, 2000) and page["height"] >= 2150
+    assert _data(client, alias, moved) == first
+
+
+def test_measure_edit_flow(client):
+    alias = _open(client)
+    bad = client.post("/api/validate", json={"alias": alias, "expression": "SUM(Sales[Nope])"}).json()
+    assert bad["errors"]
+    r = client.post("/api/measure", json={"alias": alias, "mode": "add", "table": "Sales", "name": "Double",
+                                          "expression": "SUM(Sales[Nope])"})
+    assert r.status_code == 400 and "DAX check failed" in r.json()["error"]
+    r = client.post("/api/measure", json={"alias": alias, "mode": "add", "table": "Sales", "name": "Double",
+                                          "expression": "[Total] * 2", "format": "#,0"})
+    assert r.status_code == 200, r.text
+    card = _add(client, alias, chart="card", values=["[Double]"])
+    assert _data(client, alias, card)["items"][0]["value"] == 44.0
+    client.post("/api/measure", json={"alias": alias, "mode": "update", "name": "Double", "expression": "[Total] * 3"})
+    assert _data(client, alias, card)["items"][0]["value"] == 66.0
+    got = client.get(f"/api/measure?alias={alias}&name=double").json()
+    assert got["expression"] == "[Total] * 3" and got["table"] == "Sales"
+
+
+def test_delete_page_and_save(client, tmp_path):
+    alias = _open(client)
+    before = client.get(f"/api/version?alias={alias}").json()["version"]
+    card = _add(client, alias, chart="card", values=["[Total]"])
+    assert client.get(f"/api/version?alias={alias}").json()["version"] != before
+    n = len(client.get(f"/api/state?alias={alias}").json()["pages"][0]["visuals"])
+    assert client.post("/api/visual/delete", json={"alias": alias, "page": 0, "index": card["index"]}).status_code == 200
+    assert len(client.get(f"/api/state?alias={alias}").json()["pages"][0]["visuals"]) == n - 1
+    assert client.post("/api/page/add", json={"alias": alias, "name": "Second"}).status_code == 200
+    assert client.post("/api/save", json={"alias": alias, "file": "report.pbix"}).status_code == 400
+    assert client.post("/api/save", json={"alias": alias, "file": "copy.pbix"}).status_code == 200
+    assert (tmp_path / "copy.pbix").exists()
+
+
+def test_simple_filters():
+    flt = [{"expression": {}, "filter": {
+        "From": [{"Name": "r", "Entity": "Region"}],
+        "Where": [{"Condition": {"In": {
+            "Expressions": [{"Column": {"Expression": {"SourceRef": {"Source": "r"}}, "Property": "Name"}}],
+            "Values": [[{"Literal": {"Value": "'North'"}}], [{"Literal": {"Value": "3L"}}]]}}}]}},
+        {"expression": {"Column": {"Expression": {"SourceRef": {"Entity": "T"}}, "Property": "C"}},
+         "filter": {"Where": [{"Condition": {"Not": {}}}]}}]
+    context, skipped = simple_filters(json.dumps(flt))
+    assert context == {"Region.Name": ["North", 3]} and skipped == ["T[C]"]
+
+
+def test_browser_login_cookie():
+    import asyncio
+
+    from pbix_mcp.authoring_cli import BearerTokenMiddleware
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def call(path, query=b"", headers=()):
+        sent = []
+
+        async def send(msg):
+            sent.append(msg)
+
+        await BearerTokenMiddleware(app, "tok")({"type": "http", "path": path, "query_string": query,
+                                                 "headers": list(headers)}, None, send)
+        return sent[0]
+
+    assert asyncio.run(call("/studio"))["status"] == 401
+    assert asyncio.run(call("/api/files", b"token=tok"))["status"] == 401  # query token only logs in /studio
+    login = asyncio.run(call("/studio", b"token=tok"))
+    assert login["status"] == 303
+    cookie = dict(login["headers"])[b"set-cookie"]
+    assert b"HttpOnly" in cookie and b"SameSite=Strict" in cookie
+    assert asyncio.run(call("/api/files", headers=[(b"cookie", b"pbix_studio_token=tok")]))["status"] == 200
+    assert asyncio.run(call("/api/files", headers=[(b"cookie", b"pbix_studio_token=bad")]))["status"] == 401

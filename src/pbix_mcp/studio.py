@@ -1,0 +1,742 @@
+"""pbix Studio: a local web editor for .pbix reports.
+
+Serves a single-page app plus a JSON API over the same open-file state the
+MCP tools use, so a change made by a model through MCP shows up in the
+browser (it polls a version stamp) and a change made in the browser is
+visible to the model.
+
+What it does:
+
+* Renders each page at its real size with every visual in place. Native
+  visuals (cards, bar/column/line/area/pie/donut charts, tables, matrices,
+  slicers) are drawn with data computed by pbix-mcp's DAX engine, filtered by
+  the page's default slicer selections and simple report/page filters.
+  Custom visuals and anything it cannot compute are drawn as labelled boxes.
+* Drag to move, drag the corner to resize, Delete to remove.
+* Add visuals by dropping fields from the field list onto slots.
+* Read, check, add and edit measures.
+* Save as a new .pbix in the workspace.
+
+Everything runs locally: no CDN, no external requests.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import decimal
+import json
+import os
+import re
+import threading
+from typing import Any
+
+from pbix_mcp import authoring
+
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "studio_static")
+
+# Visual families the renderer draws from engine data.
+CHART_TYPES = {
+    "clusteredBarChart", "barChart", "hundredPercentStackedBarChart",
+    "clusteredColumnChart", "columnChart", "hundredPercentStackedColumnChart",
+    "lineChart", "areaChart", "stackedAreaChart", "pieChart", "donutChart",
+    "lineClusteredColumnComboChart", "lineStackedColumnComboChart", "funnel", "treemap",
+}
+CARD_TYPES = {"card", "multiRowCard", "kpi", "gauge", "cardVisual"}
+MAX_CATEGORIES = 60
+MAX_SERIES = 8
+MAX_ROWS = 200
+MAX_MATRIX_COLUMNS = 12
+
+# Power BI QueryAggregateFunction codes -> DAX.
+_AGG_DAX = {0: "SUM", 1: "AVERAGE", 2: "DISTINCTCOUNT", 3: "MIN", 4: "MAX", 5: "COUNTA", 6: "MEDIAN"}
+_AGG_LABEL = {0: "Sum", 1: "Average", 2: "Count (distinct)", 3: "Min", 4: "Max", 5: "Count", 6: "Median"}
+
+
+def _srv():
+    from pbix_mcp import server
+    return server
+
+
+def _jsonable(value: Any) -> Any:
+    """Make engine values JSON-serializable."""
+    if isinstance(value, (_dt.date, _dt.datetime)):
+        return value.isoformat()
+    if isinstance(value, decimal.Decimal):
+        return float(value)
+    if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+        return None
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    return value
+
+
+# ---------------------------------------------------------------------------
+# Reading visuals
+# ---------------------------------------------------------------------------
+
+def _source_entity(expr: dict, froms: dict[str, str]) -> str | None:
+    """Entity of a ``{"SourceRef": ...}`` or variation-source expression."""
+    if not isinstance(expr, dict):
+        return None
+    ref = expr.get("SourceRef")
+    if ref:
+        return ref.get("Entity") or froms.get(ref.get("Source"))
+    var = expr.get("PropertyVariationSource")
+    if var:
+        return _source_entity(var.get("Expression") or {}, froms)
+    return None
+
+
+def parse_select(sel: dict, froms: dict[str, str]) -> dict | None:
+    """Describe one prototypeQuery Select entry as a field dict."""
+    if "Column" in sel:
+        col = sel["Column"]
+        return {"kind": "column", "table": _source_entity(col.get("Expression"), froms), "name": col.get("Property")}
+    if "Measure" in sel:
+        mea = sel["Measure"]
+        return {"kind": "measure", "table": _source_entity(mea.get("Expression"), froms), "name": mea.get("Property")}
+    if "Aggregation" in sel:
+        agg = sel["Aggregation"]
+        inner = (agg.get("Expression") or {}).get("Column")
+        if inner:
+            return {"kind": "agg", "table": _source_entity(inner.get("Expression"), froms),
+                    "name": inner.get("Property"), "function": agg.get("Function", 0)}
+    if "HierarchyLevel" in sel:
+        lvl = sel["HierarchyLevel"]
+        hier = (lvl.get("Expression") or {}).get("Hierarchy") or {}
+        return {"kind": "level", "table": _source_entity(hier.get("Expression"), froms),
+                "name": lvl.get("Level"), "hierarchy": hier.get("Hierarchy")}
+    return None
+
+
+def field_label(fld: dict) -> str:
+    """Human label for a parsed field."""
+    if fld["kind"] == "measure":
+        return f"[{fld['name']}]"
+    if fld["kind"] == "agg":
+        return f"{_AGG_LABEL.get(fld.get('function'), 'Agg')} of {fld['table']}[{fld['name']}]"
+    if fld["kind"] == "level":
+        return f"{fld['table']}[{fld.get('hierarchy')}].[{fld['name']}]"
+    return f"{fld['table']}[{fld['name']}]"
+
+
+def visual_fields(single_visual: dict) -> list[dict]:
+    """Fields bound to a visual, in projection order, each with its role."""
+    proto = single_visual.get("prototypeQuery") or {}
+    froms = {f.get("Name"): f.get("Entity") for f in proto.get("From", [])}
+    by_name = {}
+    for sel in proto.get("Select", []):
+        parsed = parse_select(sel, froms)
+        if parsed:
+            by_name[sel.get("Name")] = parsed
+    out = []
+    for role, projs in (single_visual.get("projections") or {}).items():
+        for proj in projs:
+            fld = by_name.get(proj.get("queryRef"))
+            if fld:
+                out.append({**fld, "role": role, "label": field_label(fld)})
+    return out
+
+
+def _title(single_visual: dict) -> str:
+    try:
+        props = single_visual["vcObjects"]["title"][0]["properties"]
+        value = props["text"]["expr"]["Literal"]["Value"]
+        return value[1:-1].replace("''", "'") if value.startswith("'") else value
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return ""
+
+
+def describe_visual(container: dict, index: int) -> dict:
+    """Position, type, title and fields of one visual container."""
+    try:
+        config = json.loads(container.get("config") or "{}")
+    except json.JSONDecodeError:
+        config = {}
+    single = config.get("singleVisual") or {}
+    vtype = single.get("visualType") or ("group" if "singleVisualGroup" in config else "unknown")
+    fields = visual_fields(single)
+    text = ""
+    if vtype == "textbox":
+        try:
+            paragraphs = single["objects"]["general"][0]["properties"]["paragraphs"]
+            text = "\n".join("".join(run.get("value", "") for run in p.get("textRuns", [])) for p in paragraphs)
+        except (KeyError, IndexError, TypeError):
+            text = ""
+    return {
+        "index": index, "name": config.get("name", ""), "type": vtype,
+        "x": container.get("x", 0), "y": container.get("y", 0),
+        "width": container.get("width", 0), "height": container.get("height", 0),
+        "z": container.get("z", 0), "title": _title(single), "fields": fields, "text": text,
+        "renderable": vtype in CHART_TYPES | CARD_TYPES | {"tableEx", "table", "pivotTable", "matrix", "slicer", "textbox"},
+    }
+
+
+# ---------------------------------------------------------------------------
+# Filters
+# ---------------------------------------------------------------------------
+
+def _literal(value: Any) -> Any:
+    """Parse a Power BI query literal ('text', 12L, 1.5D, datetime'...')."""
+    if value is None:
+        return None
+    text = str(value)
+    num = re.match(r"^(-?\d+(?:\.\d+)?)[DLM]?$", text, re.IGNORECASE)
+    if num:
+        return float(num.group(1)) if "." in num.group(1) else int(num.group(1))
+    stamp = re.match(r"^datetime'([^']+)'$", text, re.IGNORECASE)
+    if stamp:
+        return stamp.group(1)
+    if text in ("true", "false"):
+        return text == "true"
+    if text.startswith("'") and text.endswith("'"):
+        return text[1:-1].replace("''", "'")
+    return text
+
+
+def simple_filters(raw: Any) -> tuple[dict, list[str]]:
+    """Translate filter-pane ``In`` filters into a filter_context dict.
+
+    Returns ``(filter_context, skipped_labels)``; filters with other
+    conditions (Not In, ranges, Top N, advanced) are reported, not applied.
+    """
+    try:
+        filters = json.loads(raw) if isinstance(raw, str) else (raw or [])
+    except json.JSONDecodeError:
+        return {}, []
+    context: dict = {}
+    skipped: list[str] = []
+    for flt in filters or []:
+        body = flt.get("filter")
+        if not body:
+            continue
+        froms = {f.get("Name"): f.get("Entity") for f in body.get("From", [])}
+        applied = False
+        for where in body.get("Where", []):
+            cond = (where.get("Condition") or {}).get("In")
+            if not cond or len(cond.get("Expressions", [])) != 1:
+                continue
+            col = cond["Expressions"][0].get("Column")
+            if not col:
+                continue
+            entity = _source_entity(col.get("Expression") or {}, froms)
+            values = [_literal((row[0].get("Literal") or {}).get("Value")) for row in cond.get("Values", []) if row]
+            if entity and values:
+                context[f"{entity}.{col.get('Property')}"] = values
+                applied = True
+        if not applied:
+            skipped.append(authoring._filter_label(flt.get("expression") or {}))
+    return context, skipped
+
+
+# ---------------------------------------------------------------------------
+# The studio
+# ---------------------------------------------------------------------------
+
+class StudioError(Exception):
+    """A request the studio refuses, with a message for the user."""
+
+
+class Studio:
+    """Workspace-bound editor state and operations."""
+
+    def __init__(self, workspace: str) -> None:
+        self.workspace = os.path.realpath(workspace)
+        self.lock = threading.RLock()  # layout and model edits
+        self.engine_lock = threading.RLock()  # DAX engine (shared cached context)
+        self._data_cache: dict[tuple, dict] = {}
+        self._temp_seq = 0
+        self.list_files, self.open_tool, self.save_tool = authoring.make_file_tools(self.workspace)
+
+    # -- files ------------------------------------------------------------
+
+    def files(self) -> dict:
+        srv = _srv()
+        root = self.workspace
+        names = sorted(
+            os.path.relpath(os.path.join(d, f), root)
+            for d, _, fs in os.walk(root) for f in fs if f.lower().endswith(".pbix"))
+        opened = {}
+        for alias, info in srv._open_files.items():
+            path = os.path.realpath(info["path"])
+            if path.startswith(root + os.sep):
+                opened[os.path.relpath(path, root)] = alias
+        return {"files": names, "open": opened}
+
+    def open(self, file_name: str) -> dict:
+        already = self.files()["open"].get(file_name)
+        if already:
+            return {"alias": already}
+        alias = re.sub(r"[^A-Za-z0-9_]+", "_", os.path.splitext(os.path.basename(file_name))[0])[:40] or "report"
+        srv = _srv()
+        base, n = alias, 1
+        while alias in srv._open_files:
+            n += 1
+            alias = f"{base}_{n}"
+        result = json.loads(self.open_tool(file_name, alias))
+        if not result.get("success"):
+            raise StudioError(result.get("message", "Could not open the file."))
+        return {"alias": alias}
+
+    def save(self, alias: str, file_name: str, overwrite: bool) -> dict:
+        return self._tool(self.save_tool(alias, file_name, overwrite))
+
+    # -- state ------------------------------------------------------------
+
+    def _info(self, alias: str) -> dict:
+        try:
+            return _srv()._ensure_open(alias)
+        except Exception as exc:  # noqa: BLE001
+            raise StudioError(str(exc)) from exc
+
+    def version(self, alias: str) -> str:
+        """Changes whenever the layout or the model on disk changes."""
+        work = self._info(alias)["work_dir"]
+        parts = []
+        for rel in ("Report/Layout", "DataModel", "Report/definition"):
+            path = os.path.join(work, *rel.split("/"))
+            if os.path.isfile(path):
+                st = os.stat(path)
+                parts.append(f"{st.st_mtime_ns}:{st.st_size}")
+            elif os.path.isdir(path):
+                parts.append(str(max((os.stat(os.path.join(d, f)).st_mtime_ns
+                                      for d, _, fs in os.walk(path) for f in fs), default=0)))
+        return "-".join(parts)
+
+    def state(self, alias: str) -> dict:
+        info = self._info(alias)
+        layout = _srv()._get_layout(info["work_dir"]) or {}
+        pages = []
+        for i, sec in enumerate(layout.get("sections", [])):
+            visuals = [describe_visual(vc, j) for j, vc in enumerate(sec.get("visualContainers", []))]
+            try:
+                sec_config = json.loads(sec.get("config") or "{}")
+            except json.JSONDecodeError:
+                sec_config = {}
+            pages.append({
+                "index": i, "name": sec.get("displayName", f"Page {i + 1}"),
+                "width": sec.get("width", 1280), "height": sec.get("height", 720),
+                "hidden": sec.get("visibility") == 1 or sec_config.get("visibility") == 1, "visuals": visuals,
+            })
+        _, skipped = simple_filters(layout.get("filters"))
+        return {
+            "alias": alias, "file": os.path.relpath(info["path"], self.workspace),
+            "modified": bool(info.get("modified")), "version": self.version(alias), "pages": pages,
+            "report_filters": authoring.active_report_filters(layout), "unapplied_filters": skipped,
+        }
+
+    def fields(self, alias: str) -> dict:
+        idx = authoring.model_fields(self._info(alias))
+        tables = []
+        for low, real in sorted(idx.tables.items(), key=lambda kv: kv[1].lower()):
+            cols = [{"name": c, "type": t, "hidden": (real, c) in idx.hidden}
+                    for c, t in sorted(idx.columns.get(low, {}).values(), key=lambda ct: ct[0].lower())]
+            meas = sorted((m for m, home in idx.measures.values() if home == real), key=str.lower)
+            if cols or meas:
+                tables.append({"name": real, "columns": cols, "measures": meas})
+        return {"tables": tables}
+
+    def measure(self, alias: str, name: str) -> dict:
+        info = self._info(alias)
+        from pbix_mcp.formats.model_reader import ModelReader
+
+        for row in ModelReader(info["path"], work_dir=info["work_dir"]).dax_measures:
+            if row["Name"].lower() == name.lower():
+                return {"name": row["Name"], "table": row["TableName"], "expression": row["Expression"] or "",
+                        "format": row.get("FormatString") or "", "description": row.get("Description") or ""}
+        raise StudioError(f"No measure named [{name}].")
+
+    # -- edits ------------------------------------------------------------
+
+    @staticmethod
+    def _tool(raw: str) -> dict:
+        result = json.loads(raw)
+        if not result.get("success"):
+            raise StudioError(result.get("message") or "The change failed.")
+        return result
+
+    def save_measure(self, alias: str, body: dict) -> dict:
+        with self.lock, self.engine_lock:
+            if body.get("mode") == "add":
+                result = self._tool(authoring.pbix_add_measure(
+                    alias, body.get("table", ""), body.get("name", ""), body.get("expression", ""),
+                    body.get("format", ""), body.get("description", "")))
+            else:
+                result = self._tool(authoring.pbix_update_measure(
+                    alias, body.get("name", ""), body.get("expression", ""), body.get("format", "")))
+            self._data_cache.clear()
+            return result
+
+    def validate(self, alias: str, expression: str) -> dict:
+        errors, warnings = authoring.validate_dax(expression, authoring.model_fields(self._info(alias)))
+        return {"errors": errors, "warnings": warnings}
+
+    def move(self, alias: str, page: int, index: int, box: dict) -> dict:
+        with self.lock:
+            info = self._info(alias)
+            layout = _srv()._get_layout(info["work_dir"])
+            sec = layout["sections"][page]
+            bottom = box["y"] + box["height"]
+            if bottom > sec.get("height", 720):
+                sec["height"] = int(bottom + 20)
+                _srv()._set_layout(info["work_dir"], layout)
+            return self._tool(_srv().pbix_move_visual(
+                alias, str(page), index, x=float(box["x"]), y=float(box["y"]),
+                width=float(box["width"]), height=float(box["height"])))
+
+    def delete(self, alias: str, page: int, index: int) -> dict:
+        with self.lock:
+            return self._tool(_srv().pbix_remove_visual(alias, page, index))
+
+    def add_visual(self, alias: str, page: int, body: dict) -> dict:
+        with self.lock:
+            return self._tool(authoring.pbix_add_chart(
+                alias, page, body.get("chart", ""), values=body.get("values") or [],
+                category=body.get("category", ""), legend=body.get("legend", ""), title=body.get("title", ""),
+                x=int(body.get("x", -1)), y=int(body.get("y", -1)),
+                width=int(body.get("width", 0)), height=int(body.get("height", 0))))
+
+    def add_page(self, alias: str, name: str) -> dict:
+        with self.lock:
+            return self._tool(_srv().pbix_add_page(alias, name or "New page"))
+
+    # -- data -------------------------------------------------------------
+
+    def _data_key(self, alias: str, info: dict, layout: dict, sec: dict, container: dict) -> tuple:
+        """What a visual's numbers depend on: the model, its binding, and the filters.
+
+        Moving or resizing a visual changes none of these, so it never
+        triggers a recomputation.
+        """
+        import hashlib
+
+        def binding(vc: dict) -> dict:
+            try:
+                single = json.loads(vc.get("config") or "{}").get("singleVisual") or {}
+            except json.JSONDecodeError:
+                return {}
+            return {k: single.get(k) for k in ("visualType", "projections", "prototypeQuery", "objects")}
+
+        dm = os.stat(os.path.join(info["work_dir"], "DataModel"))
+        slicers = [binding(vc) for vc in sec.get("visualContainers", []) if '"slicer"' in (vc.get("config") or "")]
+        blob = json.dumps([binding(container), layout.get("filters"), sec.get("filters"), slicers],
+                          sort_keys=True, default=str)
+        return alias, dm.st_mtime_ns, dm.st_size, hashlib.sha1(blob.encode()).hexdigest()
+
+    def visual_data(self, alias: str, page: int, index: int) -> dict:
+        """Compute what a native visual shows, cached by binding and filters."""
+        info = self._info(alias)
+        layout = _srv()._get_layout(info["work_dir"])
+        sections = layout.get("sections", [])
+        if not 0 <= page < len(sections) or not 0 <= index < len(sections[page].get("visualContainers", [])):
+            raise StudioError("That visual no longer exists; reload the page.")
+        sec = sections[page]
+        container = sec["visualContainers"][index]
+        key = self._data_key(alias, info, layout, sec, container)
+        if key in self._data_cache:
+            return self._data_cache[key]
+        with self.engine_lock:
+            if key in self._data_cache:
+                return self._data_cache[key]
+            vis = describe_visual(container, index)
+            try:
+                data = self._compute(alias, page, vis, layout, sec)
+            except StudioError as exc:
+                data = {"kind": "message", "text": str(exc)}
+            except Exception as exc:  # noqa: BLE001 - one visual must not break the page
+                data = {"kind": "message", "text": f"Could not compute: {exc}"[:300]}
+            data = _jsonable(data)
+            self._data_cache[key] = data
+            return data
+
+    def _base_filters(self, alias: str, page: int, layout: dict, sec: dict) -> tuple[dict, list[str]]:
+        srv = _srv()
+        ctx = srv._get_dax_context(alias)
+        report, skipped = simple_filters(layout.get("filters"))
+        page_flt, page_skipped = simple_filters(sec.get("filters"))
+        try:
+            slicers = srv._resolve_default_filters(ctx, page) or {}
+        except Exception:  # noqa: BLE001
+            slicers = {}
+        return {**report, **page_flt, **slicers}, skipped + page_skipped
+
+    def _temp_measures(self, ctx: dict, fields: list[dict]) -> dict[int, str]:
+        """Register engine-only measures for aggregated columns; return id -> name."""
+        names = {}
+        for i, fld in enumerate(fields):
+            if fld["kind"] == "agg":
+                fn = _AGG_DAX.get(fld.get("function"))
+                if not fn:
+                    raise StudioError(f"Unsupported aggregation in {fld['label']}.")
+                self._temp_seq += 1
+                name = f"__studio_{self._temp_seq}"
+                table = fld["table"].replace("'", "''")
+                ctx["measure_defs"][name] = f"{fn}('{table}'[{fld['name'].replace(']', ']]')}])"
+                ctx.setdefault("measure_tables", {})[name] = fld["table"]
+                names[i] = name
+            elif fld["kind"] == "measure":
+                names[i] = fld["name"]
+        return names
+
+    def _column_ref(self, ctx: dict, fld: dict) -> str:
+        """``Table.Column`` for a grouping field, resolving date-hierarchy levels."""
+        table = ctx["tables"].get(fld["table"])
+        if not table:
+            raise StudioError(f"Table '{fld['table']}' has no data in this file.")
+        if fld["name"] not in table["columns"]:
+            raise StudioError(f"{fld['label']} cannot be grouped here.")
+        return f"{fld['table']}.{fld['name']}"
+
+    def _grouped(self, alias: str, measures: list[str], group_by: str, filters: dict) -> list[dict]:
+        result = json.loads(_srv().pbix_evaluate_dax_grouped(
+            alias, ",".join(measures), group_by, filter_context=json.dumps(_jsonable(filters)) if filters else "",
+            max_groups=3500))
+        if not result.get("success"):
+            raise StudioError(result.get("message", "Evaluation failed.").split("\n")[0])
+        return result["data"]["groups"]
+
+    def _scalar(self, alias: str, measures: list[str], filters: dict) -> list[Any]:
+        result = json.loads(_srv().pbix_evaluate_dax(
+            alias, ",".join(measures), filter_context=json.dumps(_jsonable(filters)) if filters else "",
+            apply_default_filters=False))
+        if not result.get("success"):
+            raise StudioError(result.get("message", "Evaluation failed.").split("\n")[0])
+        by_name = {r["name"]: r.get("value") for r in result.get("results", [])}
+        return [by_name.get(m) for m in measures]
+
+    def _distinct(self, ctx: dict, ref: str, limit: int) -> list[Any]:
+        table, column = ref.split(".", 1)
+        tbl = ctx["tables"][table]
+        idx = tbl["columns"].index(column)
+        values = list(dict.fromkeys(row[idx] for row in tbl["rows"]))
+        values.sort(key=lambda v: (v is None, str(type(v)), v if v is not None else 0))
+        return values[:limit]
+
+    def _compute(self, alias: str, page: int, vis: dict, layout: dict, sec: dict) -> dict:
+        vtype = vis["type"]
+        if vtype == "textbox":
+            return {"kind": "textbox"}
+        if not vis["renderable"]:
+            return {"kind": "placeholder"}
+        fields = vis["fields"]
+        if not fields:
+            return {"kind": "message", "text": "No fields bound."}
+        srv = _srv()
+        ctx = srv._get_dax_context(alias)
+        idx = authoring.model_fields(self._info(alias))
+        filters, skipped = self._base_filters(alias, page, layout, sec)
+        names = self._temp_measures(ctx, fields)
+        try:
+            out = self._compute_kind(alias, ctx, idx, vis, fields, names, filters)
+        finally:
+            for name in names.values():
+                if name.startswith("__studio_"):
+                    ctx["measure_defs"].pop(name, None)
+                    ctx.get("measure_tables", {}).pop(name, None)
+        out["skipped_filters"] = skipped
+        return out
+
+    def _compute_kind(self, alias, ctx, idx, vis, fields, names, filters) -> dict:
+        vtype = vis["type"]
+        values = [(i, f) for i, f in enumerate(fields) if i in names]
+        groups = [f for f in fields if f["kind"] in ("column", "level")]
+
+        def fmt(f):
+            return idx.formats.get(f["name"].lower(), "") if f["kind"] == "measure" else ""
+
+        if vtype in CARD_TYPES or (not groups and vtype != "slicer"):
+            if not values:
+                return {"kind": "message", "text": "Nothing to show."}
+            vals = self._scalar(alias, [names[i] for i, _ in values], filters)
+            return {"kind": "card", "items": [{"label": f["label"].strip("[]") if f["kind"] == "measure"
+                                               else f["label"], "value": v, "format": fmt(f)}
+                                              for (_, f), v in zip(values, vals)]}
+
+        if vtype == "slicer":
+            ref = self._column_ref(ctx, groups[0])
+            col_type = idx.columns.get(groups[0]["table"].lower(), {}).get(groups[0]["name"].lower(), ("", ""))[1]
+            if col_type == "DateTime":
+                values = [v for v in self._distinct(ctx, ref, 10 ** 7) if v is not None]
+                return {"kind": "slicer", "field": groups[0]["name"], "range": True,
+                        "min": values[0] if values else None, "max": values[-1] if values else None,
+                        "selected": filters.get(ref)}
+            return {"kind": "slicer", "field": groups[0]["name"], "values": self._distinct(ctx, ref, MAX_ROWS),
+                    "selected": filters.get(ref)}
+
+        measure_names = [names[i] for i, _ in values]
+        value_fields = [f for _, f in values]
+
+        if vtype in ("tableEx", "table"):
+            tables = {g["table"] for g in groups}
+            if len(tables) > 1:
+                raise StudioError("Preview needs the table's columns to come from one table.")
+            refs = [self._column_ref(ctx, g) for g in groups]
+            if measure_names:
+                rows = self._grouped(alias, measure_names, ",".join(refs), filters)
+                out_rows = [[r["key"].get(g["name"]) for g in groups] + [r["values"].get(m) for m in measure_names]
+                            for r in rows if any(r["values"].get(m) is not None for m in measure_names)]
+            else:
+                tbl = ctx["tables"][groups[0]["table"]]
+                cols = [tbl["columns"].index(g["name"]) for g in groups]
+                out_rows = list(dict.fromkeys(tuple(row[c] for c in cols) for row in tbl["rows"]))
+                out_rows = [list(r) for r in out_rows]
+            return {"kind": "table", "columns": [g["name"] for g in groups] + [f["label"].strip("[]")
+                                                                              for f in value_fields],
+                    "formats": [""] * len(groups) + [fmt(f) for f in value_fields],
+                    "rows": out_rows[:MAX_ROWS], "truncated": len(out_rows) > MAX_ROWS}
+
+        if not measure_names:
+            return {"kind": "message", "text": "Add a measure to preview this visual."}
+
+        if vtype in ("pivotTable", "matrix"):
+            rows_f = [g for g in groups if g["role"] == "Rows"]
+            cols_f = [g for g in groups if g["role"] == "Columns"]
+            if not rows_f:
+                rows_f, cols_f = cols_f[:1], []
+            row_ref = self._column_ref(ctx, rows_f[0])
+            col_vals = [None]
+            col_ref = None
+            if cols_f:
+                col_ref = self._column_ref(ctx, cols_f[0])
+                col_vals = [v for v in self._distinct(ctx, col_ref, MAX_MATRIX_COLUMNS + 1) if v is not None]
+                col_vals = col_vals[:MAX_MATRIX_COLUMNS]
+            cells: dict = {}
+            row_keys: list = []
+            for cv in col_vals:
+                flt = dict(filters)
+                if col_ref:
+                    flt[col_ref] = [cv]
+                for r in self._grouped(alias, measure_names, row_ref, flt):
+                    key = r["key"].get(rows_f[0]["name"])
+                    if any(r["values"].get(m) is not None for m in measure_names):
+                        if key not in cells:
+                            row_keys.append(key)
+                        cells.setdefault(key, {})[cv] = [r["values"].get(m) for m in measure_names]
+            columns = []
+            for cv in col_vals:
+                for f in value_fields:
+                    label = f["label"].strip("[]")
+                    columns.append(label if cv is None else f"{cv} · {label}")
+            rows = [[k] + [v for cv in col_vals for v in (cells.get(k, {}).get(cv) or [None] * len(measure_names))]
+                    for k in row_keys]
+            return {"kind": "table", "columns": [rows_f[0]["name"]] + columns,
+                    "formats": [""] + [fmt(f) for _ in col_vals for f in value_fields],
+                    "rows": rows[:MAX_ROWS], "truncated": len(rows) > MAX_ROWS,
+                    "note": ("Only the first row and column fields are previewed."
+                             if len([g for g in groups if g["role"] == "Rows"]) > 1 or len(cols_f) > 1 else "")}
+
+        # Charts.
+        cat_f = [g for g in groups if g["role"] in ("Category", "Axis", "Group")]
+        series_f = [g for g in groups if g["role"] in ("Series", "Legend")]
+        if not cat_f:
+            cat_f = groups[:1]
+        cat_ref = self._column_ref(ctx, cat_f[0])
+        cat_name = cat_f[0]["name"]
+        series: list[dict] = []
+        categories: list = []
+        if series_f:
+            ser_ref = self._column_ref(ctx, series_f[0])
+            per: dict = {}
+            for sv in [v for v in self._distinct(ctx, ser_ref, MAX_SERIES + 1) if v is not None][:MAX_SERIES]:
+                flt = {**filters, ser_ref: [sv]}
+                vals = {r["key"].get(cat_name): r["values"].get(measure_names[0])
+                        for r in self._grouped(alias, measure_names[:1], cat_ref, flt)}
+                per[sv] = vals
+                for k, v in vals.items():
+                    if v is not None and k not in categories:
+                        categories.append(k)
+            series = [{"name": str(sv), "values": [vals.get(k) for k in categories]} for sv, vals in per.items()]
+        else:
+            rows = [r for r in self._grouped(alias, measure_names, cat_ref, filters)
+                    if any(r["values"].get(m) is not None for m in measure_names)]
+            categories = [r["key"].get(cat_name) for r in rows]
+            series = [{"name": f["label"].strip("[]"), "values": [r["values"].get(m) for r in rows]}
+                      for f, m in zip(value_fields, measure_names)]
+
+        cat_type = idx.columns.get(cat_f[0]["table"].lower(), {}).get(cat_name.lower(), ("", ""))[1]
+        order = list(range(len(categories)))
+        if cat_type in ("DateTime", "Int64", "Double", "Decimal") or vtype in ("lineChart", "areaChart",
+                                                                               "stackedAreaChart"):
+            order.sort(key=lambda i: (categories[i] is None, str(categories[i])
+                                      if not isinstance(categories[i], (int, float)) else "",
+                                      categories[i] if isinstance(categories[i], (int, float)) else 0))
+        elif series:
+            first = series[0]["values"]
+            order.sort(key=lambda i: -(first[i] or 0) if isinstance(first[i], (int, float)) else 0)
+        truncated = len(order) > MAX_CATEGORIES
+        order = order[:MAX_CATEGORIES]
+        return {"kind": "chart", "type": vtype, "categories": [categories[i] for i in order],
+                "series": [{**s, "values": [s["values"][i] for i in order]} for s in series],
+                "format": fmt(value_fields[0]), "truncated": truncated}
+
+
+# ---------------------------------------------------------------------------
+# HTTP app
+# ---------------------------------------------------------------------------
+
+def build_studio_routes(studio: Studio):
+    """Starlette routes for the studio UI and API."""
+    from starlette.requests import Request
+    from starlette.responses import FileResponse, JSONResponse, RedirectResponse
+    from starlette.routing import Mount, Route
+    from starlette.staticfiles import StaticFiles
+
+    def endpoint(fn):
+        async def handler(request: Request):
+            from starlette.concurrency import run_in_threadpool
+
+            body = {}
+            if request.method == "POST":
+                try:
+                    body = await request.json()
+                except json.JSONDecodeError:
+                    body = {}
+            try:
+                return JSONResponse(await run_in_threadpool(fn, request.query_params, body))
+            except StudioError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            except Exception as exc:  # noqa: BLE001
+                return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+        return handler
+
+    def q_int(q, name):
+        try:
+            return int(q[name])
+        except (KeyError, ValueError) as exc:
+            raise StudioError(f"Missing or invalid '{name}'.") from exc
+
+    async def index(request: Request):
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
+    async def root(request: Request):
+        return RedirectResponse("/studio")
+
+    return [
+        Route("/", root),
+        Route("/studio", index),
+        Mount("/studio/static", StaticFiles(directory=STATIC_DIR), name="studio-static"),
+        Route("/api/files", endpoint(lambda q, b: studio.files())),
+        Route("/api/open", endpoint(lambda q, b: studio.open(b.get("file", ""))), methods=["POST"]),
+        Route("/api/save", endpoint(lambda q, b: studio.save(b.get("alias", ""), b.get("file", ""),
+                                                             bool(b.get("overwrite")))), methods=["POST"]),
+        Route("/api/state", endpoint(lambda q, b: studio.state(q.get("alias", "")))),
+        Route("/api/version", endpoint(lambda q, b: {"version": studio.version(q.get("alias", ""))})),
+        Route("/api/fields", endpoint(lambda q, b: studio.fields(q.get("alias", "")))),
+        Route("/api/measure", endpoint(lambda q, b: studio.measure(q.get("alias", ""), q.get("name", "")))),
+        Route("/api/measure", endpoint(lambda q, b: studio.save_measure(b.get("alias", ""), b)),
+              methods=["POST"], name="save-measure"),
+        Route("/api/validate", endpoint(lambda q, b: studio.validate(b.get("alias", ""), b.get("expression", ""))),
+              methods=["POST"]),
+        Route("/api/data", endpoint(lambda q, b: studio.visual_data(q.get("alias", ""), q_int(q, "page"),
+                                                                    q_int(q, "index")))),
+        Route("/api/visual/move", endpoint(lambda q, b: studio.move(b["alias"], int(b["page"]), int(b["index"]),
+                                                                    b["box"])), methods=["POST"]),
+        Route("/api/visual/delete", endpoint(lambda q, b: studio.delete(b["alias"], int(b["page"]),
+                                                                        int(b["index"]))), methods=["POST"]),
+        Route("/api/visual/add", endpoint(lambda q, b: studio.add_visual(b["alias"], int(b["page"]), b)),
+              methods=["POST"]),
+        Route("/api/page/add", endpoint(lambda q, b: studio.add_page(b["alias"], b.get("name", ""))),
+              methods=["POST"]),
+    ]

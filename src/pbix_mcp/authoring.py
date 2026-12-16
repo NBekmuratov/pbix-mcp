@@ -46,6 +46,7 @@ class ModelFields:
     # columns[table_lower][column_lower] = (real column name, data type)
     measures: dict[str, tuple[str, str]] = field(default_factory=dict)
     # measures[measure_lower] = (real measure name, home table real name)
+    formats: dict[str, str] = field(default_factory=dict)  # measure_lower -> format string
     hidden: set[tuple[str, str]] = field(default_factory=set)
 
     def column(self, table: str, name: str) -> tuple[str, str, str] | None:
@@ -97,6 +98,8 @@ def model_fields(info: dict) -> ModelFields:
     for row in reader.dax_measures:
         index.tables.setdefault(row["TableName"].lower(), row["TableName"])
         index.measures[row["Name"].lower()] = (row["Name"], row["TableName"])
+        if row.get("FormatString"):
+            index.formats[row["Name"].lower()] = row["FormatString"]
     _FIELDS_CACHE[dm_path] = (stamp, index)
     return index
 
@@ -555,6 +558,29 @@ def _server():
     return server
 
 
+def _splice_keeping_engine(alias: str, call: Callable[[], str], name: str, table: str,
+                           expression: str) -> dict:
+    """Run a measure splice without throwing away the loaded DAX engine model.
+
+    ``_modify_metadata_only`` clears the DAX cache of EVERY open file, though
+    a measure changes no data. Reloading a 300 MB model costs minutes, so the
+    contexts that were loaded are put back and the one measure patched in.
+    """
+    srv = _server()
+    before = dict(srv._dax_cache)
+    result = json.loads(call())
+    if not result.get("success"):
+        return result
+    for other, ctx in before.items():
+        srv._dax_cache.setdefault(other, ctx)
+    ctx = srv._dax_cache.get(alias)
+    if ctx is not None and expression:
+        ctx["measure_defs"][name] = expression
+        ctx.setdefault("measure_tables", {})[name] = table
+        ctx.setdefault("measure_types", {}).pop(name, None)
+    return result
+
+
 def pbix_list_fields(alias: str, table: str = "", search: str = "") -> str:
     """List tables with their columns and measures, names only, compactly.
 
@@ -646,9 +672,10 @@ def pbix_add_measure(alias: str, table: str, name: str, expression: str,
     if errors:
         return ToolResponse.error("Measure not added. DAX check failed:\n- " + "\n- ".join(errors),
                                   "DAX_INVALID", warnings=warnings).to_text()
-    result = json.loads(srv.pbix_datamodel_add_measure(
-        alias, fields.tables[table.lower()], name, expression,
-        format_string=format_string, description=description))
+    home = fields.tables[table.lower()]
+    result = _splice_keeping_engine(alias, lambda: srv.pbix_datamodel_add_measure(
+        alias, home, name, expression, format_string=format_string, description=description),
+        name, home, expression)
     result.setdefault("warnings", [])
     result["warnings"] = warnings + list(result["warnings"] or [])
     return json.dumps(result, ensure_ascii=False)
@@ -679,8 +706,9 @@ def pbix_update_measure(alias: str, name: str, expression: str = "", format_stri
                                       "DAX_INVALID", warnings=warnings).to_text()
     if not expression and not format_string:
         return _error("Nothing to change: give an expression and/or a format_string.")
-    result = json.loads(srv.pbix_datamodel_modify_measure(
-        alias, hit[1], new_expression=expression, new_format_string=format_string))
+    result = _splice_keeping_engine(alias, lambda: srv.pbix_datamodel_modify_measure(
+        alias, hit[1], new_expression=expression, new_format_string=format_string),
+        hit[1], hit[0], expression)
     result["warnings"] = warnings + list(result.get("warnings") or [])
     return json.dumps(result, ensure_ascii=False)
 

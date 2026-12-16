@@ -26,22 +26,49 @@ TOKEN_ENV = "PBIX_MCP_TOKEN"
 
 
 class BearerTokenMiddleware:
-    """Reject HTTP requests whose ``Authorization`` is not ``Bearer <token>``."""
+    """Require the token on every HTTP request.
+
+    MCP clients send ``Authorization: Bearer <token>``. A browser opens
+    ``/studio?token=<token>`` once; that sets an HttpOnly cookie used from
+    then on.
+    """
+
+    COOKIE = "pbix_studio_token"
 
     def __init__(self, app, token: str) -> None:
         self.app = app
-        self.expected = f"Bearer {token}".encode()
+        self.token = token.encode()
+        self.expected = b"Bearer " + self.token
+
+    def _cookie(self, headers: dict) -> bytes:
+        for part in headers.get(b"cookie", b"").split(b";"):
+            name, _, value = part.strip().partition(b"=")
+            if name == self.COOKIE.encode():
+                return value
+        return b""
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
-            supplied = dict(scope.get("headers") or []).get(b"authorization", b"")
-            if not hmac.compare_digest(supplied, self.expected):
-                await send({"type": "http.response.start", "status": 401,
-                            "headers": [(b"content-type", b"text/plain"),
-                                        (b"www-authenticate", b"Bearer")]})
-                await send({"type": "http.response.body", "body": b"Unauthorized"})
-                return
-        await self.app(scope, receive, send)
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = dict(scope.get("headers") or [])
+        if hmac.compare_digest(headers.get(b"authorization", b""), self.expected) or \
+                hmac.compare_digest(self._cookie(headers), self.token):
+            await self.app(scope, receive, send)
+            return
+        from urllib.parse import parse_qs
+
+        query = parse_qs(scope.get("query_string", b"").decode())
+        supplied = (query.get("token") or [""])[0].encode()
+        if scope.get("path") == "/studio" and supplied and hmac.compare_digest(supplied, self.token):
+            cookie = f"{self.COOKIE}={self.token.decode()}; HttpOnly; SameSite=Strict; Path=/"
+            await send({"type": "http.response.start", "status": 303,
+                        "headers": [(b"location", b"/studio"), (b"set-cookie", cookie.encode())]})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        await send({"type": "http.response.start", "status": 401,
+                    "headers": [(b"content-type", b"text/plain"), (b"www-authenticate", b"Bearer")]})
+        await send({"type": "http.response.body", "body": b"Unauthorized"})
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -57,6 +84,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Extra Host header to accept, e.g. host.docker.internal:8765 (repeatable).")
     parser.add_argument("--no-eval", action="store_true",
                         help="Leave out pbix_evaluate_dax (slow to warm up on large models).")
+    parser.add_argument("--no-ui", action="store_true",
+                        help="Do not serve the Studio web editor at /studio (HTTP transport only).")
+    parser.add_argument("--open-browser", action="store_true", help="Open the Studio in a browser.")
     parser.add_argument("--log-level", choices=["normal", "debug", "trace"], default=None)
     return parser.parse_args(argv)
 
@@ -91,16 +121,36 @@ def main(argv: list[str] | None = None) -> None:
     server = build_authoring_server(workspace, include_eval=not args.no_eval, host=args.host,
                                     port=args.port, transport_security=security)
     app = server.streamable_http_app()
+    if not args.no_ui:
+        from pbix_mcp.studio import Studio, build_studio_routes
+
+        app.router.routes[0:0] = build_studio_routes(Studio(workspace))
     if token:
         app = BearerTokenMiddleware(app, token)
-    elif not local:
-        return  # unreachable: refused above
 
     import uvicorn
 
-    print(f"pbix-mcp-authoring: http://{args.host}:{args.port}/mcp  workspace={workspace}  "
-          f"token={'on' if token else 'off'}", file=sys.stderr, flush=True)
+    base = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}"
+    studio_url = f"{base}/studio" + (f"?token={token}" if token else "")
+    print(f"pbix-mcp-authoring  workspace={workspace}  token={'on' if token else 'off'}\n"
+          f"  MCP:    {base}/mcp" + ("" if args.no_ui else f"\n  Studio: {studio_url}"),
+          file=sys.stderr, flush=True)
+    if args.open_browser and not args.no_ui:
+        import threading
+        import webbrowser
+
+        threading.Timer(1.5, webbrowser.open, [studio_url]).start()
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+def studio_main(argv: list[str] | None = None) -> None:
+    """``pbix-studio``: the web editor (with MCP alongside) on localhost."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--transport" not in argv:
+        argv += ["--transport", "streamable-http"]
+    if "--open-browser" not in argv:
+        argv.append("--open-browser")
+    main(argv)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,857 @@
+/* pbix Studio — vanilla JS, no dependencies, nothing loaded from the network. */
+"use strict";
+
+const PALETTE = ["#118DFF", "#12239E", "#E66C37", "#6B007B", "#E044A7", "#744EC2", "#D9B300", "#D64550"];
+const GRID = 10;
+
+const CHARTS = {
+  card: { label: "Card", vt: "card", wells: ["values"] },
+  multi_row_card: { label: "Multi-row", vt: "multiRowCard", wells: ["values"] },
+  bar: { label: "Bar", vt: "clusteredBarChart", wells: ["category", "values", "legend"] },
+  stacked_bar: { label: "Stacked bar", vt: "barChart", wells: ["category", "values", "legend"] },
+  column: { label: "Column", vt: "clusteredColumnChart", wells: ["category", "values", "legend"] },
+  stacked_column: { label: "Stacked col.", vt: "columnChart", wells: ["category", "values", "legend"] },
+  line: { label: "Line", vt: "lineChart", wells: ["category", "values", "legend"] },
+  area: { label: "Area", vt: "areaChart", wells: ["category", "values", "legend"] },
+  stacked_area: { label: "Stacked area", vt: "stackedAreaChart", wells: ["category", "values", "legend"] },
+  pie: { label: "Pie", vt: "pieChart", wells: ["category", "values"] },
+  donut: { label: "Donut", vt: "donutChart", wells: ["category", "values"] },
+  table: { label: "Table", vt: "tableEx", wells: ["values"] },
+  matrix: { label: "Matrix", vt: "pivotTable", wells: ["category", "legend", "values"] },
+  slicer: { label: "Slicer", vt: "slicer", wells: ["category"] },
+};
+const VT_TO_CHART = { ...Object.fromEntries(Object.entries(CHARTS).map(([k, c]) => [c.vt, k])), table: "table", matrix: "matrix" };
+const WELL_LABELS = {
+  default: { category: "Axis", values: "Values", legend: "Legend" },
+  matrix: { category: "Rows", legend: "Columns", values: "Values" },
+  slicer: { category: "Field" },
+  table: { values: "Columns" },
+  pie: { category: "Legend", values: "Values" },
+  donut: { category: "Legend", values: "Values" },
+};
+const ICONS = {
+  card: '<rect x="3" y="6" width="18" height="12" rx="2" fill="none" stroke="currentColor"/><text x="12" y="15" font-size="7" text-anchor="middle" fill="currentColor">123</text>',
+  multi_row_card: '<rect x="3" y="4" width="18" height="16" fill="none" stroke="currentColor"/><path d="M6 9h12M6 13h12M6 17h8" stroke="currentColor"/>',
+  bar: '<path d="M4 5h12M4 10h16M4 15h9M4 20h6" stroke="currentColor" stroke-width="3"/>',
+  stacked_bar: '<path d="M4 6h8M4 12h10M4 18h6" stroke="currentColor" stroke-width="3"/><path d="M12 6h6M14 12h5M10 18h7" stroke="#999" stroke-width="3"/>',
+  column: '<path d="M5 20V9M10 20V4M15 20V12M20 20V7" stroke="currentColor" stroke-width="3"/>',
+  stacked_column: '<path d="M6 20V12M12 20V9M18 20V14" stroke="currentColor" stroke-width="3"/><path d="M6 12V6M12 9V4M18 14V9" stroke="#999" stroke-width="3"/>',
+  line: '<path d="M3 18l5-6 4 3 4-8 5 4" fill="none" stroke="currentColor" stroke-width="2"/>',
+  area: '<path d="M3 20V15l5-6 5 4 8-8v15z" fill="currentColor" opacity=".5"/>',
+  stacked_area: '<path d="M3 20v-4l6-4 6 3 6-5v10z" fill="currentColor" opacity=".7"/><path d="M3 16l6-7 6 3 6-7v5l-6 5-6-3-6 4z" fill="#999"/>',
+  pie: '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 12V4a8 8 0 0 1 7 11z" fill="currentColor"/>',
+  donut: '<circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="30 14"/>',
+  table: '<rect x="3" y="4" width="18" height="16" fill="none" stroke="currentColor"/><path d="M3 9h18M3 14h18M10 4v16" stroke="currentColor"/>',
+  matrix: '<rect x="3" y="4" width="18" height="16" fill="none" stroke="currentColor"/><path d="M3 9h18M8 4v16M14 4v16" stroke="currentColor"/>',
+  slicer: '<path d="M4 6h16l-6 7v6l-4-2v-4z" fill="none" stroke="currentColor" stroke-width="1.5"/>',
+};
+
+const S = {
+  alias: null, state: null, page: 0, fields: null, selected: null, live: true,
+  build: { chart: "bar", category: [], values: [], legend: [] }, editing: null,
+  data: {}, queue: [], busy: false, dragging: false, scale: 1, loadingNote: false,
+};
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v;
+    else if (k === "html") n.innerHTML = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null && v !== false) n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) n.append(kid);
+  return n;
+};
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  };
+  const res = await fetch(path, opts);
+  let json;
+  try { json = await res.json(); } catch { json = { error: res.statusText }; }
+  if (!res.ok) throw new Error(json.error || res.statusText);
+  return json;
+}
+
+function toast(msg, ms = 3500) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.hidden = true), ms);
+}
+
+/* ---------------- formatting ---------------- */
+
+function decimalsOf(fmt) {
+  const m = /\.(0+)/.exec(fmt || "");
+  return m ? m[1].length : 0;
+}
+function fmtValue(v, fmt, compact) {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "boolean") return v ? "True" : "False";
+  if (typeof v !== "number") {
+    const s = String(v);
+    return /^\d{4}-\d{2}-\d{2}T00:00:00/.test(s) ? s.slice(0, 10) : s;
+  }
+  if (fmt && fmt.includes("%")) {
+    const d = decimalsOf(fmt);
+    return (v * 100).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d }) + "%";
+  }
+  if (compact) {
+    const a = Math.abs(v);
+    for (const [n, s] of [[1e12, "T"], [1e9, "bn"], [1e6, "M"], [1e3, "K"]]) {
+      if (a >= n) {
+        const x = v / n;
+        return x.toLocaleString(undefined, { maximumFractionDigits: Math.abs(x) < 10 ? 2 : Math.abs(x) < 100 ? 1 : 0 }) + s;
+      }
+    }
+  }
+  const d = fmt ? decimalsOf(fmt) : (Number.isInteger(v) ? 0 : 2);
+  return v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+const fmtCat = (v) => {
+  if (v === null || v === undefined) return "(Blank)";
+  if (typeof v === "number" && Number.isInteger(v)) return String(v); // years, codes: no grouping
+  return fmtValue(v);
+};
+
+/* ---------------- files and state ---------------- */
+
+async function loadFiles() {
+  const { files, open } = await api("/api/files");
+  const sel = $("#file-select");
+  sel.innerHTML = "";
+  sel.append(el("option", { value: "" }, files.length ? "Open a report…" : "No .pbix files in the workspace"));
+  for (const f of files) sel.append(el("option", { value: f }, f + (open[f] ? "  (open)" : "")));
+  const want = new URLSearchParams(location.hash.slice(1)).get("file");
+  if (want && files.includes(want)) { sel.value = want; await openFile(want); }
+}
+
+async function openFile(file) {
+  if (!file) return;
+  setBanner("Opening " + file + "…");
+  try {
+    const { alias } = await api("/api/open", { file });
+    S.alias = alias; S.data = {}; S.selected = null; S.editing = null; S.page = 0;
+    location.hash = "file=" + encodeURIComponent(file);
+    await Promise.all([refreshState(), refreshFields()]);
+    setBanner("");
+  } catch (e) { setBanner(e.message, true); }
+}
+
+async function refreshState() {
+  if (!S.alias) return;
+  const st = await api("/api/state?alias=" + encodeURIComponent(S.alias));
+  S.state = st;
+  if (S.page >= st.pages.length) S.page = 0;
+  $("#file-state").textContent = st.modified ? "● unsaved changes" : "";
+  renderTabs();
+  renderPage();
+  renderSelection();
+}
+
+async function refreshFields() {
+  if (!S.alias) return;
+  S.fields = await api("/api/fields?alias=" + encodeURIComponent(S.alias));
+  renderFields();
+}
+
+function setBanner(text, isError) {
+  const b = $("#banner");
+  b.hidden = !text;
+  b.textContent = text || "";
+  b.style.background = isError ? "#fde7e9" : "";
+}
+
+/* ---------------- pages ---------------- */
+
+function renderTabs() {
+  const nav = $("#page-tabs");
+  nav.innerHTML = "";
+  S.state.pages.forEach((p, i) => {
+    nav.append(el("button", {
+      class: (i === S.page ? "active " : "") + (p.hidden ? "hidden-page" : ""),
+      title: p.hidden ? "Hidden page" : "",
+      onclick: () => { S.page = i; S.selected = null; S.editing = null; renderTabs(); renderPage(); select(null); },
+    }, p.name));
+  });
+  nav.append(el("button", { title: "New page", onclick: addPage }, "+"));
+}
+
+async function addPage() {
+  const name = prompt("Page name", "New page");
+  if (!name) return;
+  try {
+    await api("/api/page/add", { alias: S.alias, name });
+    await refreshState();
+    S.page = S.state.pages.length - 1;
+    renderTabs(); renderPage();
+  } catch (e) { toast(e.message); }
+}
+
+function currentPage() { return S.state && S.state.pages[S.page]; }
+
+function renderPage() {
+  const pg = currentPage();
+  const page = $("#page");
+  page.innerHTML = "";
+  if (!pg) return;
+  const wrap = $("#canvas-scroll");
+  S.scale = Math.min(1, (wrap.clientWidth - 48) / pg.width);
+  page.style.width = pg.width + "px";
+  page.style.height = pg.height + "px";
+  page.style.transform = `scale(${S.scale})`;
+  page.style.marginBottom = `${pg.height * (S.scale - 1)}px`;
+  page.style.marginRight = `${pg.width * (S.scale - 1)}px`;
+  const ordered = [...pg.visuals].sort((a, b) => a.z - b.z);
+  ordered.forEach((v, order) => page.append(visualElement(v, order)));
+  for (const v of pg.visuals) requestData(v);
+}
+
+function prettyType(vt) {
+  if (VT_TO_CHART[vt]) return CHARTS[VT_TO_CHART[vt]].label;
+  const known = { kpi: "KPI", gauge: "Gauge", textbox: "Text box", image: "Image", shape: "Shape",
+    actionButton: "Button", group: "Group", lineClusteredColumnComboChart: "Combo chart" };
+  if (known[vt]) return known[vt];
+  if (/^PBI_CV_/.test(vt)) return "Custom visual";
+  if (/[0-9A-F]{32}$/i.test(vt)) return vt.replace(/[0-9A-F]{32}$/i, "") + " (custom visual)";
+  return vt;
+}
+
+function visualElement(v, order) {
+  const node = el("div", {
+    class: "visual" + (S.selected === v.index ? " selected" : ""), "data-index": v.index,
+    style: `left:${v.x}px;top:${v.y}px;width:${v.width}px;height:${v.height}px;z-index:${order + 1}`,
+  });
+  if (v.title) node.append(el("div", { class: "vtitle" }, v.title));
+  const body = el("div", { class: "vbody" });
+  node.append(body, el("div", { class: "handle" }));
+  fillBody(body, v);
+  node.addEventListener("pointerdown", (e) => startDrag(e, v, node));
+  return node;
+}
+
+function wireframe(v) {
+  const box = el("div", { class: "placeholder" });
+  const lines = [prettyType(v.type), ...v.fields.map((f) => f.label)];
+  box.innerHTML = lines.map((l, i) => (i ? `<div>${esc(l)}</div>` : `<b>${esc(l)}</b>`)).join("");
+  return box;
+}
+
+function fillBody(body, v) {
+  body.innerHTML = "";
+  if (v.type === "textbox") { body.append(el("div", { class: "textbox" }, v.text || "")); return; }
+  if (!v.renderable || !S.live) { body.append(wireframe(v)); return; }
+  const cached = S.data[dataKey(v)];
+  if (cached) { drawData(body, v, cached); return; }
+  body.append(el("div", { class: "loading" }, "Loading…"));
+}
+
+/* ---------------- data ---------------- */
+
+const dataKey = (v) => `${S.alias}|${S.page}|${v.index}|${S.state.version}`;
+
+function requestData(v) {
+  if (!S.live || !v.renderable || v.type === "textbox" || S.data[dataKey(v)]) return;
+  S.queue.push({ key: dataKey(v), page: S.page, index: v.index });
+  pumpQueue();
+}
+
+async function pumpQueue() {
+  if (S.busy) return;
+  const job = S.queue.shift();
+  if (!job) { if (S.loadingNote) { S.loadingNote = false; setBanner(""); } return; }
+  if (S.data[job.key] || !job.key.startsWith(`${S.alias}|${S.page}|`)) { pumpQueue(); return; }
+  S.busy = true;
+  const slow = setTimeout(() => {
+    S.loadingNote = true;
+    setBanner("Loading the model into the DAX engine. The first load of a large model can take a couple of minutes.");
+  }, 2500);
+  try {
+    S.data[job.key] = await api(`/api/data?alias=${encodeURIComponent(S.alias)}&page=${job.page}&index=${job.index}`);
+  } catch (e) {
+    S.data[job.key] = { kind: "message", text: e.message };
+  } finally {
+    clearTimeout(slow);
+    S.busy = false;
+  }
+  if (job.page === S.page) {
+    const v = currentPage().visuals.find((x) => x.index === job.index);
+    const node = $(`#page .visual[data-index="${job.index}"] .vbody`);
+    if (v && node) drawData(node, v, S.data[job.key]);
+  }
+  pumpQueue();
+}
+
+function drawData(body, v, d) {
+  body.innerHTML = "";
+  const w = Math.max(40, v.width - 16), h = Math.max(30, v.height - (v.title ? 34 : 8));
+  switch (d.kind) {
+    case "card": return drawCard(body, v, d);
+    case "chart": return drawChart(body, d, w, h);
+    case "table": return drawTable(body, d);
+    case "slicer": return drawSlicer(body, d);
+    case "placeholder": return body.append(wireframe(v));
+    case "textbox": return;
+    default: body.append(el("div", { class: "msg" }, d.text || "No data."));
+  }
+}
+
+function drawCard(body, v, d) {
+  if (v.type === "multiRowCard" || d.items.length > 1) {
+    const box = el("div", { style: "overflow:auto;height:100%" });
+    for (const it of d.items) {
+      box.append(el("div", { class: "mrc-item" }, el("div", { class: "v" }, fmtValue(it.value, it.format, true) || "(Blank)"),
+        el("div", { class: "muted" }, it.label)));
+    }
+    return body.append(box);
+  }
+  const it = d.items[0];
+  const size = Math.max(14, Math.min(44, v.height / 3.2, v.width / 7));
+  body.append(el("div", { class: "card-wrap" },
+    el("div", { class: "card-value", style: `font-size:${size}px` }, fmtValue(it.value, it.format, true) || "(Blank)"),
+    el("div", { class: "card-label" }, it.label)));
+}
+
+function drawTable(body, d) {
+  const numeric = d.columns.map((_, i) => d.rows.some((r) => typeof r[i] === "number"));
+  const head = el("tr", {}, d.columns.map((c) => el("th", {}, c)));
+  const rows = d.rows.map((r) => el("tr", {}, r.map((c, i) =>
+    el("td", { class: numeric[i] ? "num" : "" }, numeric[i] ? fmtValue(c, d.formats[i]) : fmtCat(c)))));
+  const box = el("div", { class: "table-scroll" }, el("table", { class: "vtable" }, el("thead", {}, head), el("tbody", {}, rows)));
+  if (d.truncated || d.note) box.append(el("div", { class: "msg" }, [d.truncated ? "First rows only. " : "", d.note || ""].join("")));
+  body.append(box);
+}
+
+function slicerRange(d) {
+  // A Between slicer's default is {"all": [{op, value}, ...]} or one {op, value}.
+  const preds = d.selected && !Array.isArray(d.selected) ? (d.selected.all || [d.selected]) : [];
+  let lo = d.min, hi = d.max;
+  for (const p of preds) {
+    if (p.op === ">=" || p.op === ">") lo = p.value;
+    if (p.op === "<=" || p.op === "<") hi = p.value;
+  }
+  return [lo, hi];
+}
+
+function drawSlicer(body, d) {
+  if (d.range) {
+    const [lo, hi] = slicerRange(d);
+    body.append(el("div", { class: "card-wrap" }, el("div", { class: "row", style: "justify-content:center" },
+      el("input", { type: "text", value: fmtCat(lo), disabled: true, style: "width:46%" }),
+      el("input", { type: "text", value: fmtCat(hi), disabled: true, style: "width:46%" }))));
+    return;
+  }
+  const sel = new Set((Array.isArray(d.selected) ? d.selected : []).map(String));
+  const list = el("div", { class: "slicer-list" });
+  for (const v of d.values) {
+    list.append(el("label", {}, el("input", { type: "checkbox", disabled: true, checked: sel.has(String(v)) }), " " + fmtCat(v)));
+  }
+  body.append(list);
+}
+
+/* charts */
+
+function niceMax(v) {
+  if (v <= 0) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
+  return 10 * p;
+}
+const svg = (w, h, inner) => `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${inner}</svg>`;
+
+function drawChart(body, d, w, h) {
+  if (!d.categories.length) { body.append(el("div", { class: "msg" }, "No data for the current filters.")); return; }
+  const t = d.type;
+  let html;
+  if (t === "pieChart" || t === "donutChart") html = pieSvg(d, w, h, t === "donutChart");
+  else if (/barChart$/i.test(t) && !/column/i.test(t)) html = barSvg(d, w, h);
+  else if (/line|area/i.test(t) && !/Column/.test(t)) html = lineSvg(d, w, h, /area/i.test(t), /stacked/i.test(t));
+  else html = columnSvg(d, w, h);
+  body.innerHTML = html;
+  if (d.truncated) body.append(el("div", { class: "msg", style: "position:absolute;right:6px;bottom:0" }, "first categories"));
+}
+
+function legendSvg(d, w) {
+  if (d.series.length < 2) return ["", 0];
+  let x = 4, out = "";
+  d.series.forEach((s, i) => {
+    out += `<rect x="${x}" y="2" width="9" height="9" fill="${PALETTE[i % 8]}"/><text x="${x + 12}" y="10">${esc(s.name)}</text>`;
+    x += 22 + Math.min(120, s.name.length * 6);
+  });
+  return [out, 16];
+}
+
+function stackInfo(d) {
+  const stacked = /^(barChart|columnChart|stackedAreaChart|hundredPercent)/.test(d.type);
+  const percent = /hundredPercent/.test(d.type);
+  const n = d.categories.length;
+  const totals = Array.from({ length: n }, (_, i) => d.series.reduce((a, s) => a + Math.max(0, s.values[i] || 0), 0));
+  const max = percent ? 1 : stacked ? Math.max(...totals, 0) :
+    Math.max(...d.series.flatMap((s) => s.values.map((x) => x || 0)), 0);
+  return { stacked, percent, totals, max: niceMax(max) };
+}
+
+function columnSvg(d, w, h) {
+  const [leg, lh] = legendSvg(d, w);
+  const { stacked, percent, totals, max } = stackInfo(d);
+  const left = 44, bottom = 34, top = 6 + lh, ph = h - top - bottom, pw = w - left - 6;
+  const n = d.categories.length, band = pw / n, k = stacked ? 1 : d.series.length;
+  const bw = Math.max(1, (band * 0.7) / k);
+  let out = leg;
+  for (let i = 0; i <= 4; i++) {
+    const y = top + ph - (ph * i) / 4;
+    out += `<line x1="${left}" x2="${w - 4}" y1="${y}" y2="${y}" stroke="#eee"/><text x="${left - 4}" y="${y + 4}" text-anchor="end">${fmtValue((max * i) / 4, percent ? "0%" : d.format, true)}</text>`;
+  }
+  d.categories.forEach((c, i) => {
+    let acc = 0;
+    d.series.forEach((s, j) => {
+      let v = Math.max(0, s.values[i] || 0);
+      if (percent) v = totals[i] ? v / totals[i] : 0;
+      const bh = (ph * v) / max;
+      const x = left + band * i + band * 0.15 + (stacked ? 0 : bw * j);
+      const y = top + ph - bh - (stacked ? (ph * acc) / max : 0);
+      out += `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${PALETTE[j % 8]}"><title>${esc(fmtCat(c))}: ${esc(fmtValue(s.values[i], d.format))}</title></rect>`;
+      acc += v;
+    });
+    const every = Math.ceil(n / Math.max(1, Math.floor(pw / 60)));
+    if (i % every === 0) {
+      const label = fmtCat(c).slice(0, 14);
+      out += `<text x="${left + band * i + band / 2}" y="${h - bottom + 14}" text-anchor="middle">${esc(label)}</text>`;
+    }
+  });
+  return svg(w, h, out);
+}
+
+function barSvg(d, w, h) {
+  const [leg, lh] = legendSvg(d, w);
+  const { stacked, percent, totals, max } = stackInfo(d);
+  const left = Math.min(140, Math.max(50, w * 0.3)), top = 4 + lh, bottom = 18, pw = w - left - 10;
+  const n = d.categories.length, band = (h - top - bottom) / n, k = stacked ? 1 : d.series.length;
+  const bh = Math.max(1, (band * 0.7) / k);
+  let out = leg;
+  for (let i = 0; i <= 4; i++) {
+    const x = left + (pw * i) / 4;
+    out += `<line x1="${x}" x2="${x}" y1="${top}" y2="${h - bottom}" stroke="#eee"/><text x="${x}" y="${h - 4}" text-anchor="middle">${fmtValue((max * i) / 4, percent ? "0%" : d.format, true)}</text>`;
+  }
+  d.categories.forEach((c, i) => {
+    let acc = 0;
+    d.series.forEach((s, j) => {
+      let v = Math.max(0, s.values[i] || 0);
+      if (percent) v = totals[i] ? v / totals[i] : 0;
+      const bw = (pw * v) / max;
+      const y = top + band * i + band * 0.15 + (stacked ? 0 : bh * j);
+      const x = left + (stacked ? (pw * acc) / max : 0);
+      out += `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${PALETTE[j % 8]}"><title>${esc(fmtCat(c))}: ${esc(fmtValue(s.values[i], d.format))}</title></rect>`;
+      acc += v;
+    });
+    if (band >= 9) {
+      const chars = Math.floor(left / 6.2);
+      out += `<text x="${left - 5}" y="${top + band * i + band / 2 + 4}" text-anchor="end">${esc(fmtCat(c).slice(0, chars))}</text>`;
+    }
+  });
+  return svg(w, h, out);
+}
+
+function lineSvg(d, w, h, area, stacked) {
+  const [leg, lh] = legendSvg(d, w);
+  const n = d.categories.length;
+  const sums = Array(n).fill(0);
+  const stackedVals = d.series.map((s) => s.values.map((v, i) => (stacked ? (sums[i] += v || 0) : v)));
+  const all = stackedVals.flat().filter((v) => typeof v === "number");
+  const min = Math.min(0, ...all), max = niceMax(Math.max(...all, 0));
+  const left = 44, bottom = 30, top = 6 + lh, ph = h - top - bottom, pw = w - left - 8;
+  const X = (i) => left + (n === 1 ? pw / 2 : (pw * i) / (n - 1));
+  const Y = (v) => top + ph - (ph * (v - min)) / (max - min || 1);
+  let out = leg;
+  for (let i = 0; i <= 4; i++) {
+    const v = min + ((max - min) * i) / 4;
+    out += `<line x1="${left}" x2="${w - 4}" y1="${Y(v)}" y2="${Y(v)}" stroke="#eee"/><text x="${left - 4}" y="${Y(v) + 4}" text-anchor="end">${fmtValue(v, d.format, true)}</text>`;
+  }
+  stackedVals.forEach((vals, j) => {
+    const pts = vals.map((v, i) => (typeof v === "number" ? `${X(i)},${Y(v)}` : null)).filter(Boolean);
+    if (!pts.length) return;
+    if (area) {
+      out += `<polygon points="${X(0)},${Y(Math.max(min, 0))} ${pts.join(" ")} ${X(n - 1)},${Y(Math.max(min, 0))}" fill="${PALETTE[j % 8]}" opacity=".35"/>`;
+    }
+    out += `<polyline points="${pts.join(" ")}" fill="none" stroke="${PALETTE[j % 8]}" stroke-width="2"/>`;
+  });
+  const every = Math.ceil(n / Math.max(1, Math.floor(pw / 70)));
+  d.categories.forEach((c, i) => {
+    if (i % every === 0) out += `<text x="${X(i)}" y="${h - bottom + 14}" text-anchor="middle">${esc(fmtCat(c).slice(0, 12))}</text>`;
+  });
+  return svg(w, h, out);
+}
+
+function pieSvg(d, w, h, donut) {
+  const vals = d.series[0].values.map((v) => Math.max(0, v || 0));
+  const total = vals.reduce((a, b) => a + b, 0) || 1;
+  const legendW = Math.min(160, w * 0.38);
+  const r = Math.max(10, Math.min((w - legendW) / 2, h / 2) - 6), cx = r + 6, cy = h / 2;
+  let a0 = -Math.PI / 2, out = "";
+  vals.forEach((v, i) => {
+    const a1 = a0 + (2 * Math.PI * v) / total;
+    const large = a1 - a0 > Math.PI ? 1 : 0;
+    const p = (a) => `${cx + r * Math.cos(a)},${cy + r * Math.sin(a)}`;
+    const path = vals.length === 1 ? `M${cx - r},${cy}a${r},${r} 0 1,0 ${2 * r},0a${r},${r} 0 1,0 ${-2 * r},0`
+      : `M${cx},${cy}L${p(a0)}A${r},${r} 0 ${large} 1 ${p(a1)}Z`;
+    out += `<path d="${path}" fill="${PALETTE[i % 8]}" stroke="#fff"><title>${esc(fmtCat(d.categories[i]))}: ${esc(fmtValue(v, d.format))} (${((100 * v) / total).toFixed(1)}%)</title></path>`;
+    a0 = a1;
+  });
+  if (donut) out += `<circle cx="${cx}" cy="${cy}" r="${r * 0.55}" fill="#fff"/>`;
+  const lx = 2 * r + 20;
+  d.categories.slice(0, Math.floor(h / 15)).forEach((c, i) => {
+    out += `<rect x="${lx}" y="${6 + i * 15}" width="9" height="9" fill="${PALETTE[i % 8]}"/><text x="${lx + 13}" y="${14 + i * 15}">${esc(fmtCat(c).slice(0, 20))}</text>`;
+  });
+  return svg(w, h, out);
+}
+
+/* ---------------- selection, drag, resize, delete ---------------- */
+
+function select(index) {
+  S.selected = index;
+  document.querySelectorAll("#page .visual").forEach((n) => n.classList.toggle("selected", +n.dataset.index === index));
+  const v = index === null ? null : currentPage().visuals.find((x) => x.index === index);
+  const chart = v && VT_TO_CHART[v.type];
+  if (v && chart) {
+    S.editing = v.index;
+    S.build = { chart, category: [], values: [], legend: [] };
+    for (const f of v.fields) {
+      const ref = fieldRef(f.kind === "measure" ? "measure" : "column", f.table, f.name);
+      const item = { ref, kind: f.kind === "measure" ? "measure" : "column", label: f.label };
+      if (f.kind === "level") continue;
+      if (["Category", "Rows"].includes(f.role) || (chart === "slicer")) S.build.category.push(item);
+      else if (["Series", "Columns"].includes(f.role)) S.build.legend.push(item);
+      else S.build.values.push(item);
+    }
+    $("#viz-title").value = v.title || "";
+  } else {
+    S.editing = null;
+  }
+  renderBuilder();
+  renderSelection();
+}
+
+function renderSelection() {
+  const box = $("#selected-info");
+  box.innerHTML = "";
+  const pg = currentPage();
+  const v = pg && S.selected !== null ? pg.visuals.find((x) => x.index === S.selected) : null;
+  if (!v) return;
+  box.append(el("div", {}, el("b", {}, prettyType(v.type)), el("span", { class: "muted" }, `  ${Math.round(v.x)}, ${Math.round(v.y)} · ${Math.round(v.width)}×${Math.round(v.height)}`)));
+  for (const f of v.fields) box.append(el("div", { class: "fld" }, `${f.role}: ${f.label}`));
+  if (!VT_TO_CHART[v.type]) box.append(el("div", { class: "muted fld" }, "This visual type can be moved, resized or deleted here, not re-bound."));
+  box.append(el("div", { class: "row" }, el("button", { class: "danger", onclick: () => deleteVisual(v.index) }, "Delete visual")));
+}
+
+function snap(n) { return Math.round(n / GRID) * GRID; }
+
+function startDrag(e, v, node) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  if (S.selected !== v.index) select(v.index);
+  const resizing = e.target.classList.contains("handle");
+  const start = { x: e.clientX, y: e.clientY, l: v.x, t: v.y, w: v.width, h: v.height };
+  const pg = currentPage();
+  let moved = false;
+  S.dragging = true;
+  node.setPointerCapture(e.pointerId);
+  const onMove = (ev) => {
+    const dx = (ev.clientX - start.x) / S.scale, dy = (ev.clientY - start.y) / S.scale;
+    if (Math.abs(dx) + Math.abs(dy) > 2) moved = true;
+    if (resizing) {
+      v.width = Math.max(40, Math.min(pg.width - v.x, snap(start.w + dx)));
+      v.height = Math.max(30, snap(start.h + dy));
+    } else {
+      v.x = Math.max(0, Math.min(pg.width - v.width, snap(start.l + dx)));
+      v.y = Math.max(0, snap(start.t + dy));
+    }
+    Object.assign(node.style, { left: v.x + "px", top: v.y + "px", width: v.width + "px", height: v.height + "px" });
+  };
+  const onUp = async () => {
+    node.removeEventListener("pointermove", onMove);
+    node.removeEventListener("pointerup", onUp);
+    S.dragging = false;
+    if (!moved) return;
+    try {
+      await api("/api/visual/move", { alias: S.alias, page: S.page, index: v.index,
+        box: { x: v.x, y: v.y, width: v.width, height: v.height } });
+      if (resizing) delete S.data[dataKey(v)];
+      await refreshState();
+    } catch (err) { toast(err.message); await refreshState(); }
+  };
+  node.addEventListener("pointermove", onMove);
+  node.addEventListener("pointerup", onUp);
+}
+
+async function deleteVisual(index) {
+  const v = currentPage().visuals.find((x) => x.index === index);
+  if (!v || !confirm(`Delete this ${prettyType(v.type)}?`)) return;
+  try {
+    await api("/api/visual/delete", { alias: S.alias, page: S.page, index });
+    S.selected = null; S.editing = null; S.data = {};
+    await refreshState();
+    renderBuilder();
+  } catch (e) { toast(e.message); }
+}
+
+document.addEventListener("keydown", (e) => {
+  const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName) || !$("#modal").hidden;
+  if (typing) return;
+  if ((e.key === "Delete" || e.key === "Backspace") && S.selected !== null) { e.preventDefault(); deleteVisual(S.selected); }
+  if (e.key === "Escape") select(null);
+});
+$("#canvas-scroll").addEventListener("pointerdown", (e) => {
+  if (e.target.id === "canvas-scroll" || e.target.id === "page") select(null);
+});
+
+/* ---------------- fields pane ---------------- */
+
+function fieldRef(kind, table, name) {
+  const col = name.replace(/]/g, "]]");
+  return kind === "measure" ? `[${col}]` : `'${table.replace(/'/g, "''")}'[${col}]`;
+}
+
+function renderFields() {
+  const tree = $("#field-tree");
+  tree.innerHTML = "";
+  if (!S.fields) return;
+  const q = $("#field-search").value.trim().toLowerCase();
+  for (const t of S.fields.tables) {
+    const cols = t.columns.filter((c) => !q || c.name.toLowerCase().includes(q) || t.name.toLowerCase().includes(q));
+    const meas = t.measures.filter((m) => !q || m.toLowerCase().includes(q) || t.name.toLowerCase().includes(q));
+    if (!cols.length && !meas.length) continue;
+    const det = el("details", { class: "tbl", open: q ? true : undefined },
+      el("summary", {}, t.name, el("button", {
+        class: "add-measure", title: "New measure in this table",
+        onclick: (e) => { e.preventDefault(); openMeasureEditor(null, t.name); },
+      }, "+ measure")));
+    for (const m of meas) det.append(fieldItem("measure", t.name, m));
+    for (const c of cols) det.append(fieldItem("column", t.name, c.name, c.hidden, c.type));
+    tree.append(det);
+  }
+}
+
+function fieldItem(kind, table, name, hidden, type) {
+  const item = el("div", {
+    class: `fitem ${kind}${hidden ? " hidden-col" : ""}`, draggable: "true",
+    title: kind === "measure" ? `[${name}] — click to edit` : `${table}[${name}] (${type})${hidden ? " — hidden" : ""}`,
+  }, name);
+  item.addEventListener("dragstart", (e) => {
+    e.dataTransfer.setData("application/x-pbix-field", JSON.stringify({ kind, table, name }));
+    e.dataTransfer.effectAllowed = "copy";
+  });
+  if (kind === "measure") item.addEventListener("click", () => openMeasureEditor(name));
+  return item;
+}
+$("#field-search").addEventListener("input", renderFields);
+
+/* ---------------- visual builder ---------------- */
+
+function renderBuilder() {
+  const types = $("#viz-types");
+  types.innerHTML = "";
+  for (const [key, c] of Object.entries(CHARTS)) {
+    types.append(el("button", {
+      class: S.build.chart === key ? "active" : "", title: c.label,
+      onclick: () => { S.build.chart = key; renderBuilder(); },
+      html: `<svg width="22" height="22" viewBox="0 0 24 24">${ICONS[key]}</svg>${esc(c.label)}`,
+    }));
+  }
+  const chart = CHARTS[S.build.chart];
+  const labels = { ...WELL_LABELS.default, ...(WELL_LABELS[S.build.chart] || {}) };
+  const wells = $("#wells");
+  wells.innerHTML = "";
+  for (const w of ["category", "legend", "values"]) {
+    if (!chart.wells.includes(w)) { S.build[w] = []; continue; }
+    const box = el("div", { class: "well" }, el("div", { class: "well-title" }, labels[w]));
+    for (const [i, item] of S.build[w].entries()) {
+      box.append(el("span", { class: "chip" }, item.label,
+        el("button", { title: "Remove", onclick: () => { S.build[w].splice(i, 1); renderBuilder(); } }, "×")));
+    }
+    if (!S.build[w].length) box.append(el("div", { class: "muted" }, "Drag fields here"));
+    box.addEventListener("dragover", (e) => { e.preventDefault(); box.classList.add("over"); });
+    box.addEventListener("dragleave", () => box.classList.remove("over"));
+    box.addEventListener("drop", (e) => { e.preventDefault(); box.classList.remove("over"); dropOnWell(e, w); });
+    wells.append(box);
+  }
+  const mode = $("#viz-mode");
+  mode.textContent = S.editing !== null ? "Editing the selected visual — Apply replaces it in place. Esc for a new visual." : "New visual";
+  mode.className = S.editing !== null ? "warn" : "muted";
+  $("#btn-apply").textContent = S.editing !== null ? "Apply to visual" : "Add to page";
+  $("#viz-error").hidden = true;
+}
+
+function dropOnWell(e, well) {
+  const raw = e.dataTransfer.getData("application/x-pbix-field");
+  if (!raw) return;
+  const f = JSON.parse(raw);
+  const chart = S.build.chart;
+  if ((well === "category" || well === "legend") && f.kind === "measure") return toast("Axis, legend, rows and columns need a column.");
+  if (well === "values" && f.kind === "column" && !["table", "multi_row_card"].includes(chart)) {
+    return toast("Values need a measure here. Create one with + measure (e.g. SUM of the column).");
+  }
+  const single = (well === "category" && chart !== "matrix") || well === "legend" || chart === "card";
+  const item = { ref: fieldRef(f.kind, f.table, f.name), kind: f.kind,
+    label: f.kind === "measure" ? f.name : `${f.table}[${f.name}]` };
+  if (single) S.build[well] = [item];
+  else if (!S.build[well].some((x) => x.ref === item.ref)) S.build[well].push(item);
+  renderBuilder();
+}
+
+async function applyBuilder() {
+  const b = S.build;
+  const body = {
+    alias: S.alias, page: S.page, chart: b.chart, title: $("#viz-title").value.trim(),
+    category: b.category.map((x) => x.ref)[0] || "", legend: b.legend.map((x) => x.ref)[0] || "",
+    values: b.values.map((x) => x.ref),
+  };
+  const err = $("#viz-error");
+  err.hidden = true;
+  const old = S.editing !== null ? currentPage().visuals.find((x) => x.index === S.editing) : null;
+  if (old) Object.assign(body, { x: Math.round(old.x), y: Math.round(old.y), width: Math.round(old.width), height: Math.round(old.height) });
+  try {
+    const res = await api("/api/visual/add", body);
+    if (old) await api("/api/visual/delete", { alias: S.alias, page: S.page, index: old.index });
+    S.data = {};
+    await refreshState();
+    const newIndex = old ? currentPage().visuals.length - 1 : currentPage().visuals.length - 1;
+    select(newIndex);
+    toast(res.message.split("\n")[0]);
+  } catch (e) { err.textContent = e.message; err.hidden = false; }
+}
+$("#btn-apply").addEventListener("click", applyBuilder);
+$("#btn-clear").addEventListener("click", () => {
+  S.build = { chart: S.build.chart, category: [], values: [], legend: [] };
+  $("#viz-title").value = "";
+  select(null);
+});
+
+/* drop a field straight onto the page: measure -> card, column -> table */
+const pageEl = $("#page");
+pageEl.addEventListener("dragover", (e) => { e.preventDefault(); pageEl.classList.add("drop-target"); });
+pageEl.addEventListener("dragleave", () => pageEl.classList.remove("drop-target"));
+pageEl.addEventListener("drop", async (e) => {
+  e.preventDefault();
+  pageEl.classList.remove("drop-target");
+  const raw = e.dataTransfer.getData("application/x-pbix-field");
+  if (!raw || !S.alias) return;
+  const f = JSON.parse(raw);
+  const rect = pageEl.getBoundingClientRect();
+  const x = snap((e.clientX - rect.left) / S.scale), y = snap((e.clientY - rect.top) / S.scale);
+  const ref = fieldRef(f.kind, f.table, f.name);
+  const body = f.kind === "measure"
+    ? { alias: S.alias, page: S.page, chart: "card", values: [ref], x, y }
+    : { alias: S.alias, page: S.page, chart: "table", values: [ref], x, y };
+  try {
+    await api("/api/visual/add", body);
+    await refreshState();
+    select(currentPage().visuals.length - 1);
+  } catch (err) { toast(err.message); }
+});
+
+/* ---------------- measure editor ---------------- */
+
+function modal(title, body, actions) {
+  $("#modal-title").textContent = title;
+  const b = $("#modal-body");
+  b.innerHTML = "";
+  b.append(body);
+  const a = $("#modal-actions");
+  a.innerHTML = "";
+  a.append(...actions);
+  $("#modal").hidden = false;
+}
+const closeModal = () => { $("#modal").hidden = true; };
+
+async function openMeasureEditor(name, table) {
+  let m = { name: "", table: table || "", expression: "", format: "" };
+  if (name) {
+    try { m = await api(`/api/measure?alias=${encodeURIComponent(S.alias)}&name=${encodeURIComponent(name)}`); }
+    catch (e) { return toast(e.message); }
+  }
+  const tables = S.fields.tables.map((t) => t.name);
+  if (!m.table) m.table = tables.find((t) => /measure/i.test(t)) || tables[0];
+  const nameIn = el("input", { type: "text", value: m.name, disabled: !!name, placeholder: "Measure name" });
+  const tableIn = el("select", { disabled: !!name }, tables.map((t) => el("option", { value: t, selected: t === m.table }, t)));
+  const fmtIn = el("input", { type: "text", value: m.format, placeholder: "#,0  |  #,0.00  |  0.0%" });
+  const dax = el("textarea", { spellcheck: "false" });
+  dax.value = m.expression;
+  const msg = el("div", {});
+  const check = async () => {
+    const r = await api("/api/validate", { alias: S.alias, expression: dax.value });
+    msg.innerHTML = r.errors.length ? `<div class="error">${esc(r.errors.join("\n"))}</div>`
+      : `<div class="ok">DAX check passed.</div>`;
+    if (r.warnings.length) msg.innerHTML += `<div class="warn">${esc(r.warnings.join("\n"))}</div>`;
+    return !r.errors.length;
+  };
+  const save = async () => {
+    try {
+      const res = await api("/api/measure", {
+        alias: S.alias, mode: name ? "update" : "add", name: name || nameIn.value.trim(),
+        table: tableIn.value, expression: dax.value, format: fmtIn.value.trim(),
+      });
+      closeModal();
+      toast(res.message.split("\n")[0]);
+      S.data = {};
+      await Promise.all([refreshFields(), refreshState()]);
+    } catch (e) { msg.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
+  };
+  dax.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) save(); });
+  const body = el("div", {},
+    el("div", { class: "grid2" },
+      el("label", { class: "field-label" }, "Name", nameIn),
+      el("label", { class: "field-label" }, "Home table", tableIn)),
+    el("label", { class: "field-label" }, "DAX (Ctrl+Enter saves)", dax),
+    el("label", { class: "field-label" }, "Format string", fmtIn), msg);
+  modal(name ? `Edit [${name}]` : "New measure", body, [
+    el("button", { class: "ghost", onclick: closeModal }, "Cancel"),
+    el("button", { onclick: check }, "Check DAX"),
+    el("button", { class: "primary", onclick: save }, name ? "Save" : "Add measure"),
+  ]);
+  (name ? dax : nameIn).focus();
+}
+$("#btn-new-measure").addEventListener("click", () => S.alias && S.fields && openMeasureEditor(null));
+
+/* ---------------- save ---------------- */
+
+$("#btn-save").addEventListener("click", () => {
+  if (!S.alias) return;
+  const stem = S.state.file.replace(/\.pbix$/i, "");
+  const nameIn = el("input", { type: "text", value: `${stem} - edited.pbix`, style: "width:100%" });
+  const over = el("input", { type: "checkbox" });
+  const msg = el("div", {});
+  modal("Save as", el("div", {},
+    el("label", { class: "field-label" }, "File name in the workspace", nameIn),
+    el("label", { class: "row" }, over, "Overwrite if it exists (a backup is kept)"),
+    el("p", { class: "muted" }, "Open the saved file in Power BI Desktop (Report Server) to review it before publishing."), msg), [
+    el("button", { class: "ghost", onclick: closeModal }, "Cancel"),
+    el("button", { class: "primary", onclick: async () => {
+      try {
+        const res = await api("/api/save", { alias: S.alias, file: nameIn.value.trim(), overwrite: over.checked });
+        closeModal(); toast(res.message.split("\n")[0], 6000); await refreshState(); loadFiles();
+      } catch (e) { msg.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
+    } }, "Save"),
+  ]);
+});
+
+/* ---------------- boot ---------------- */
+
+$("#file-select").addEventListener("change", (e) => openFile(e.target.value));
+$("#live-data").addEventListener("change", (e) => { S.live = e.target.checked; renderPage(); });
+window.addEventListener("resize", () => { if (S.state) renderPage(); });
+
+setInterval(async () => {
+  if (!S.alias || S.dragging || !$("#modal").hidden || document.hidden) return;
+  try {
+    const { version } = await api("/api/version?alias=" + encodeURIComponent(S.alias));
+    if (S.state && version !== S.state.version) { await refreshState(); await refreshFields(); }
+  } catch { /* server restarting */ }
+}, 3000);
+
+renderBuilder();
+loadFiles().catch((e) => setBanner(e.message, true));

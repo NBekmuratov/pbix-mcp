@@ -52,6 +52,7 @@ dev = [
 [project.scripts]
 pbix-mcp-server = "pbix_mcp.cli:main"
 pbix-mcp-authoring = "pbix_mcp.authoring_cli:main"
+pbix-studio = "pbix_mcp.authoring_cli:studio_main"
 
 [project.urls]
 Homepage = "https://github.com/d0nk3yhm/pbix-mcp"
