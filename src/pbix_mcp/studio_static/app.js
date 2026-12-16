@@ -139,7 +139,7 @@ async function loadFiles() {
   }
   if (S.state && S.state.file) sel.value = S.state.file;
   const want = new URLSearchParams(location.hash.slice(1)).get("file");
-  if (want && files.includes(want)) { sel.value = want; await openFile(want); }
+  if (want && !S.alias && (files.includes(want) || desktop)) { sel.value = files.includes(want) ? want : ""; await openFile(want); }
 }
 
 async function pickFile(kind) {
@@ -863,10 +863,11 @@ $("#btn-save").addEventListener("click", async () => {
   }
   const stem = S.state.file.replace(/\.pbix$/i, "");
   const nameIn = el("input", { type: "text", value: `${stem} - edited.pbix`, style: "width:100%" });
+  const where = S.desktop ? "Full path of the new file" : "File name in the workspace";
   const over = el("input", { type: "checkbox" });
   const msg = el("div", {});
   modal("Save as", el("div", {},
-    el("label", { class: "field-label" }, "File name in the workspace", nameIn),
+    el("label", { class: "field-label" }, where, nameIn),
     el("label", { class: "row" }, over, "Overwrite if it exists (a backup is kept)"),
     el("p", { class: "muted" }, "Open the saved file in Power BI Desktop (Report Server) to review it before publishing."), msg), [
     el("button", { class: "ghost", onclick: closeModal }, "Cancel"),

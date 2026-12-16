@@ -45,7 +45,9 @@ class DialogApi:
     def _dialog(self, kind: str, file_types: tuple[str, ...], save_name: str = "", directory: str = ""):
         import webview
 
-        dialog = {"open": webview.OPEN_DIALOG, "save": webview.SAVE_DIALOG}[kind]
+        fd = getattr(webview, "FileDialog", None)  # pywebview >= 5.x; the old constants became functions in 6
+        dialog = (fd.OPEN if kind == "open" else fd.SAVE) if fd else (
+            webview.OPEN_DIALOG if kind == "open" else webview.SAVE_DIALOG)
         result = self.window.create_file_dialog(dialog, directory=directory or os.path.expanduser("~"),
                                                 save_filename=save_name, file_types=file_types)
         if not result:
