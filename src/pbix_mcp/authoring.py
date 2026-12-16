@@ -25,7 +25,7 @@ import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from pbix_mcp.dax.function_catalog import FUNCTION_CATALOG
 from pbix_mcp.models.responses import ToolResponse
@@ -402,14 +402,14 @@ def build_visual_config(spec: VisualSpec, category: list[Field], values: list[Fi
             sources[table] = alias
         return sources[table]
 
-    def add(role: str, fld: Field, active: bool = False) -> None:
+    def add(role: Any, fld: Field, active: bool = False) -> None:
         kind = "Column" if fld.kind == "column" else "Measure"
         if not any(s["Name"] == fld.query_ref for s in select):
             select.append({
                 kind: {"Expression": {"SourceRef": {"Source": source_for(fld.table)}}, "Property": fld.name},
                 "Name": fld.query_ref,
             })
-        proj = {"queryRef": fld.query_ref}
+        proj: dict[str, Any] = {"queryRef": fld.query_ref}
         if active:
             proj["active"] = True
         projections.setdefault(role, []).append(proj)
@@ -570,7 +570,7 @@ def _splice_keeping_engine(alias: str, call: Callable[[], str], name: str, table
     before = dict(srv._dax_cache)
     result = json.loads(call())
     if not result.get("success"):
-        return result
+        return cast("dict", result)
     for other, ctx in before.items():
         srv._dax_cache.setdefault(other, ctx)
     ctx = srv._dax_cache.get(alias)
@@ -578,7 +578,7 @@ def _splice_keeping_engine(alias: str, call: Callable[[], str], name: str, table
         ctx["measure_defs"][name] = expression
         ctx.setdefault("measure_tables", {})[name] = table
         ctx.setdefault("measure_types", {}).pop(name, None)
-    return result
+    return cast("dict", result)
 
 
 def pbix_list_fields(alias: str, table: str = "", search: str = "") -> str:
@@ -937,7 +937,7 @@ def make_file_tools(workspace: str) -> list[Callable[..., str]]:
             path = _inside(workspace, file_name)
             if not os.path.isfile(path):
                 return _error(f"{file_name} not found. Call pbix_list_files.", "NOT_FOUND")
-            return _server().pbix_open(path, alias)
+            return cast("str", _server().pbix_open(path, alias))
         except WorkspaceError as exc:
             return _error(str(exc), "PATH_REFUSED")
         except Exception as exc:  # noqa: BLE001 - base tool raises on bad files
@@ -963,7 +963,7 @@ def make_file_tools(workspace: str) -> list[Callable[..., str]]:
         if os.path.exists(path) and not overwrite:
             return _error(f"{file_name} exists. Pick a new name or pass overwrite=true.", "FILE_EXISTS")
         try:
-            return _server().pbix_save(alias, path, overwrite=overwrite, backup=True)
+            return cast("str", _server().pbix_save(alias, path, overwrite=overwrite, backup=True))
         except Exception as exc:  # noqa: BLE001
             return _error(str(exc), "SAVE_FAILED")
 

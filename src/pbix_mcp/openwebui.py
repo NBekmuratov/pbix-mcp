@@ -32,7 +32,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 DOC_PREFIX = "pbix-"
 DEFAULTS = {
@@ -51,8 +51,8 @@ BUILTIN_TOOL_CATEGORIES = (
     "memory", "models", "notes", "notifications", "skills", "subagents", "tasks", "time", "todos", "tools",
     "user_input", "users", "video_generation", "visualizations", "web_search",
 )
-_CROSS_FILTER = {1: "single", 2: "both"}
-_CARDINALITY = {1: "one", 2: "many"}
+_CROSS_FILTER: dict[Any, str] = {1: "single", 2: "both"}
+_CARDINALITY: dict[Any, str] = {1: "one", 2: "many"}
 
 SYSTEM_PROMPT = """\
 You build and edit Power BI reports (.pbix) for the bank's analysts through the pbix-mcp tools.
@@ -285,7 +285,7 @@ class OpenWebUI:
 
     # MCP connections (admin)
     def tool_servers(self) -> list[dict]:
-        return self.request("GET", "/api/v1/configs/connectors").get("TOOL_SERVER_CONNECTIONS", [])
+        return cast("list[dict]", self.request("GET", "/api/v1/configs/connectors").get("TOOL_SERVER_CONNECTIONS", []))
 
     def set_tool_servers(self, connections: list[dict]) -> None:
         self.request("POST", "/api/v1/configs/connectors", json={"TOOL_SERVER_CONNECTIONS": connections})
@@ -311,10 +311,10 @@ class OpenWebUI:
         return out
 
     def create_knowledge(self, name: str, description: str, access_grants: list[dict] | None) -> dict:
-        body = {"name": name, "description": description}
+        body: dict[str, Any] = {"name": name, "description": description}
         if access_grants is not None:
             body["access_grants"] = access_grants
-        return self.request("POST", "/api/v1/knowledge/create", json=body)
+        return cast("dict", self.request("POST", "/api/v1/knowledge/create", json=body))
 
     def knowledge_files(self, kb_id: str) -> list[dict]:
         seen, out = set(), []
@@ -333,7 +333,7 @@ class OpenWebUI:
             status = self.request("GET", f"/api/v1/files/{meta['id']}/process/status") or {}
             state = status.get("status", "completed")
             if state == "completed":
-                return meta
+                return cast("dict", meta)
             if state in ("failed", "not_found"):
                 raise OpenWebUIError(f"Processing {filename} failed: {status.get('error') or state}")
             if time.monotonic() > deadline:
@@ -350,7 +350,7 @@ class OpenWebUI:
     # model presets
     def get_model(self, model_id: str) -> dict | None:
         try:
-            return self.request("GET", "/api/v1/models/model", params={"id": model_id})
+            return cast("dict | None", self.request("GET", "/api/v1/models/model", params={"id": model_id}))
         except OpenWebUIError as exc:
             if exc.status in (401, 404):
                 return None
@@ -358,7 +358,7 @@ class OpenWebUI:
 
     def save_model(self, form: dict, exists: bool) -> dict:
         path = "/api/v1/models/model/update" if exists else "/api/v1/models/create"
-        return self.request("POST", path, json=form)
+        return cast("dict", self.request("POST", path, json=form))
 
     # automations
     def automations(self) -> list[dict]:
@@ -367,7 +367,7 @@ class OpenWebUI:
 
     def save_automation(self, form: dict, automation_id: str | None) -> dict:
         path = f"/api/v1/automations/{automation_id}/update" if automation_id else "/api/v1/automations/create"
-        return self.request("POST", path, json=form)
+        return cast("dict", self.request("POST", path, json=form))
 
 
 # ---------------------------------------------------------------------------

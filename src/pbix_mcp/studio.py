@@ -28,7 +28,7 @@ import json
 import os
 import re
 import threading
-from typing import Any
+from typing import Any, cast
 
 from pbix_mcp import authoring
 
@@ -48,8 +48,8 @@ MAX_ROWS = 200
 MAX_MATRIX_COLUMNS = 12
 
 # Power BI QueryAggregateFunction codes -> DAX.
-_AGG_DAX = {0: "SUM", 1: "AVERAGE", 2: "DISTINCTCOUNT", 3: "MIN", 4: "MAX", 5: "COUNTA", 6: "MEDIAN"}
-_AGG_LABEL = {0: "Sum", 1: "Average", 2: "Count (distinct)", 3: "Min", 4: "Max", 5: "Count", 6: "Median"}
+_AGG_DAX: dict[Any, str] = {0: "SUM", 1: "AVERAGE", 2: "DISTINCTCOUNT", 3: "MIN", 4: "MAX", 5: "COUNTA", 6: "MEDIAN"}
+_AGG_LABEL: dict[Any, str] = {0: "Sum", 1: "Average", 2: "Count (distinct)", 3: "Min", 4: "Max", 5: "Count", 6: "Median"}
 
 
 def _srv():
@@ -76,7 +76,7 @@ def _jsonable(value: Any) -> Any:
 # Reading visuals
 # ---------------------------------------------------------------------------
 
-def _source_entity(expr: dict, froms: dict[str, str]) -> str | None:
+def _source_entity(expr: dict | None, froms: dict[str, str]) -> str | None:
     """Entity of a ``{"SourceRef": ...}`` or variation-source expression."""
     if not isinstance(expr, dict):
         return None
@@ -144,7 +144,7 @@ def _title(single_visual: dict) -> str:
     try:
         props = single_visual["vcObjects"]["title"][0]["properties"]
         value = props["text"]["expr"]["Literal"]["Value"]
-        return value[1:-1].replace("''", "'") if value.startswith("'") else value
+        return cast("str", value[1:-1].replace("''", "'") if value.startswith("'") else value)
     except (KeyError, IndexError, TypeError, AttributeError):
         return ""
 
@@ -353,13 +353,13 @@ class Studio:
             if action == "models":
                 return {"models": self.assistant.models()}
             if action == "state":
-                return self.assistant.state(q.get("alias", ""))
+                return cast("dict", self.assistant.state(q.get("alias", "")))
             if action == "send":
-                return self.assistant.send(b.get("alias", ""), b.get("model", ""), b.get("message", ""))
+                return cast("dict", self.assistant.send(b.get("alias", ""), b.get("model", ""), b.get("message", "")))
             if action == "reset":
-                return self.assistant.reset(b.get("alias", ""))
+                return cast("dict", self.assistant.reset(b.get("alias", "")))
             if action == "stop":
-                return self.assistant.stop(b.get("alias", ""))
+                return cast("dict", self.assistant.stop(b.get("alias", "")))
         except AssistantError as exc:
             raise StudioError(str(exc)) from exc
         raise StudioError(f"Unknown assistant action {action!r}.")
@@ -412,7 +412,7 @@ class Studio:
             if kind == "postgres-tables":
                 return {"tables": self._pg(body).tables()}
             if kind == "postgres-preview":
-                return self._pg(body).run(body.get("sql", ""), max_rows=ds.PREVIEW_ROWS).preview()
+                return cast("dict", self._pg(body).run(body.get("sql", ""), max_rows=ds.PREVIEW_ROWS).preview())
             if kind == "excel-sheets":
                 return {"sheets": ds.excel_sheets(self._local_path(body.get("path", "")))}
             if kind == "excel-preview":
@@ -464,7 +464,7 @@ class Studio:
 
     def _info(self, alias: str) -> dict:
         try:
-            return _srv()._ensure_open(alias)
+            return cast("dict", _srv()._ensure_open(alias))
         except Exception as exc:  # noqa: BLE001
             raise StudioError(str(exc)) from exc
 
@@ -533,7 +533,7 @@ class Studio:
         result = json.loads(raw)
         if not result.get("success"):
             raise StudioError(result.get("message") or "The change failed.")
-        return result
+        return cast("dict", result)
 
     def save_measure(self, alias: str, body: dict) -> dict:
         with self.lock, self.engine_lock:
@@ -588,7 +588,7 @@ class Studio:
             return {}
         text = raw.get("message", "")
         try:
-            return json.loads(text[text.index("{"):])
+            return cast("dict", json.loads(text[text.index("{"):]))
         except (ValueError, json.JSONDecodeError):
             return {}
 
@@ -755,7 +755,7 @@ class Studio:
                 data = {"kind": "message", "text": f"Could not compute: {exc}"[:300]}
             data = _jsonable(data)
             self._data_cache[key] = data
-            return data
+            return cast("dict", data)
 
     def _base_filters(self, alias: str, page: int, layout: dict, sec: dict) -> tuple[dict, list[str]]:
         srv = _srv()
@@ -801,7 +801,7 @@ class Studio:
             max_groups=3500))
         if not result.get("success"):
             raise StudioError(result.get("message", "Evaluation failed.").split("\n")[0])
-        return result["data"]["groups"]
+        return cast("list[dict]", result["data"]["groups"])
 
     def _scalar(self, alias: str, measures: list[str], filters: dict) -> list[Any]:
         result = json.loads(_srv().pbix_evaluate_dax(
@@ -886,8 +886,8 @@ class Studio:
             else:
                 tbl = ctx["tables"][groups[0]["table"]]
                 cols = [tbl["columns"].index(g["name"]) for g in groups]
-                out_rows = list(dict.fromkeys(tuple(row[c] for c in cols) for row in tbl["rows"]))
-                out_rows = [list(r) for r in out_rows]
+                uniq = list(dict.fromkeys(tuple(row[c] for c in cols) for row in tbl["rows"]))
+                out_rows = [list(r) for r in uniq]
             return {"kind": "table", "columns": [g["name"] for g in groups] + [f["label"].strip("[]")
                                                                               for f in value_fields],
                     "formats": [""] * len(groups) + [fmt(f) for f in value_fields],
@@ -925,11 +925,11 @@ class Studio:
                 for f in value_fields:
                     label = f["label"].strip("[]")
                     columns.append(label if cv is None else f"{cv} · {label}")
-            rows = [[k] + [v for cv in col_vals for v in (cells.get(k, {}).get(cv) or [None] * len(measure_names))]
+            grid = [[k] + [v for cv in col_vals for v in (cells.get(k, {}).get(cv) or [None] * len(measure_names))]
                     for k in row_keys]
             return {"kind": "table", "columns": [rows_f[0]["name"]] + columns,
                     "formats": [""] + [fmt(f) for _ in col_vals for f in value_fields],
-                    "rows": rows[:MAX_ROWS], "truncated": len(rows) > MAX_ROWS,
+                    "rows": grid[:MAX_ROWS], "truncated": len(grid) > MAX_ROWS,
                     "note": ("Only the first row and column fields are previewed."
                              if len([g for g in groups if g["role"] == "Rows"]) > 1 or len(cols_f) > 1 else "")}
 
@@ -947,10 +947,10 @@ class Studio:
             per: dict = {}
             for sv in [v for v in self._distinct(ctx, ser_ref, MAX_SERIES + 1) if v is not None][:MAX_SERIES]:
                 flt = {**filters, ser_ref: [sv]}
-                vals = {r["key"].get(cat_name): r["values"].get(measure_names[0])
-                        for r in self._grouped(alias, measure_names[:1], cat_ref, flt)}
-                per[sv] = vals
-                for k, v in vals.items():
+                by_cat = {r["key"].get(cat_name): r["values"].get(measure_names[0])
+                           for r in self._grouped(alias, measure_names[:1], cat_ref, flt)}
+                per[sv] = by_cat
+                for k, v in by_cat.items():
                     if v is not None and k not in categories:
                         categories.append(k)
             series = [{"name": str(sv), "values": [vals.get(k) for k in categories]} for sv, vals in per.items()]

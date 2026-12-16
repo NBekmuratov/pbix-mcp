@@ -59,6 +59,21 @@ def _pad(buf: bytearray) -> None:
         buf.extend(b"\x00" * (_PAGE - len(buf) % _PAGE))
 
 
+def _num(pattern: str, text: str) -> int:
+    """The integer in group 1 of ``pattern``; a clear error when the ABF lacks it."""
+    m = re.search(pattern, text)
+    if m is None:
+        raise ValueError(f"Unexpected ABF layout: {pattern!r} not found.")
+    return int(m.group(1))
+
+
+def _text(pattern: str, text: str, group: int = 1, flags: int = 0) -> str:
+    m = re.search(pattern, text, flags)
+    if m is None:
+        raise ValueError(f"Unexpected ABF layout: {pattern!r} not found.")
+    return m.group(group)
+
+
 def append_files_to_abf(abf: bytes, files: list[tuple[str, bytes]]) -> bytes:
     """Return ``abf`` with ``files`` (``(relative path, content)``) added.
 
@@ -68,15 +83,15 @@ def append_files_to_abf(abf: bytes, files: list[tuple[str, bytes]]) -> bytes:
     if not files:
         return abf
     header = abf[_SIG:_PAGE].decode("utf-16-le", errors="replace").rstrip("\x00")
-    vdir_off = int(re.search(r"<m_cbOffsetHeader>(\d+)</m_cbOffsetHeader>", header).group(1))
-    vdir_size = int(re.search(r"<DataSize>(\d+)</DataSize>", header).group(1))
+    vdir_off = _num(r"<m_cbOffsetHeader>(\d+)</m_cbOffsetHeader>", header)
+    vdir_size = _num(r"<DataSize>(\d+)</DataSize>", header)
     vdir_text, vdir_enc, vdir_bom = _decode(abf[vdir_off:vdir_off + vdir_size])
     entries = re.findall(r"<BackupFile>.*?</BackupFile>", vdir_text, flags=re.S)
     log_entry = entries[-1]  # the BackupLog is the last VirtualDirectory entry
-    blog_off = int(re.search(r"<m_cbOffsetHeader>(\d+)</m_cbOffsetHeader>", log_entry).group(1))
-    blog_size = int(re.search(r"<Size>(\d+)</Size>", log_entry).group(1))
-    data_end = max(int(re.search(r"<m_cbOffsetHeader>(\d+)</m_cbOffsetHeader>", e).group(1))
-                   + int(re.search(r"<Size>(\d+)</Size>", e).group(1)) for e in entries[:-1])
+    blog_off = _num(r"<m_cbOffsetHeader>(\d+)</m_cbOffsetHeader>", log_entry)
+    blog_size = _num(r"<Size>(\d+)</Size>", log_entry)
+    data_end = max(_num(r"<m_cbOffsetHeader>(\d+)</m_cbOffsetHeader>", e)
+                   + _num(r"<Size>(\d+)</Size>", e) for e in entries[:-1])
     if not data_end <= blog_off < vdir_off:
         raise ValueError("Unexpected ABF layout: the indexes do not follow the data files.")
 
@@ -84,8 +99,8 @@ def append_files_to_abf(abf: bytes, files: list[tuple[str, bytes]]) -> bytes:
     groups = list(re.finditer(r"<FileGroup>.*?</FileGroup>", blog_text, flags=re.S))
     target = max(groups, key=lambda m: m.group(0).count("<BackupFile>"))
     group = target.group(0)
-    persist = re.search(r"<PersistLocationPath>([^<]*)</PersistLocationPath>", group).group(1)
-    blog_tmpl = re.search(r"<BackupFile>.*?</BackupFile>", group, flags=re.S).group(0)
+    persist = _text(r"<PersistLocationPath>([^<]*)</PersistLocationPath>", group)
+    blog_tmpl = _text(r"<BackupFile>.*?</BackupFile>", group, 0, re.S)
     vdir_tmpl = entries[0]
 
     now = _filetime_now()
@@ -136,7 +151,7 @@ def append_files_to_abf(abf: bytes, files: list[tuple[str, bytes]]) -> bytes:
         _pad(buf)
 
     # Header page: where the VirtualDirectory is, its size, and the entry count.
-    files_count = int(re.search(r"<Files>(\d+)</Files>", header).group(1)) + len(files)
+    files_count = _num(r"<Files>(\d+)</Files>", header) + len(files)
     header = _set(_set(_set(header, "m_cbOffsetHeader", new_vdir_off), "DataSize", len(vdir_bytes)),
                   "Files", files_count)
     hdr_bytes = header.encode("utf-16-le")

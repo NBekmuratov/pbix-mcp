@@ -13,10 +13,11 @@ import json
 import os
 import sys
 import threading
+from typing import Any, cast
 
 SERVICE = "pbix-studio"
 SECRET_NAMES = ("owui_api_key", "pg_password")
-DEFAULTS = {
+DEFAULTS: dict[str, Any] = {
     "owui_url": "",
     "owui_model": "",
     "assistant_eval": False,
@@ -81,7 +82,7 @@ class Settings:
             try:
                 value = ring.get_password(SERVICE, name)
                 if value:
-                    return value
+                    return cast("str", value)
             except Exception:  # noqa: BLE001
                 pass
         return self._memory_secrets.get(name) or os.environ.get(f"PBIX_STUDIO_{name.upper()}", "")

@@ -21,6 +21,7 @@ import argparse
 import hmac
 import os
 import sys
+from typing import cast
 
 TOKEN_ENV = "PBIX_MCP_TOKEN"
 
@@ -44,7 +45,7 @@ class BearerTokenMiddleware:
         for part in headers.get(b"cookie", b"").split(b";"):
             name, _, value = part.strip().partition(b"=")
             if name == self.COOKIE.encode():
-                return value
+                return cast("bytes", value)
         return b""
 
     async def __call__(self, scope, receive, send):

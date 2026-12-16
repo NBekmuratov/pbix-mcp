@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from typing import Any
+from typing import Any, cast
 
 MAX_STEPS = 12
 MAX_TOOL_RESULT = 6000
@@ -123,7 +123,7 @@ class DemirMind:
         data = self._call("POST", "/api/chat/completions",
                           json={"model": model, "messages": messages, "tools": tools, "stream": False})
         try:
-            return data["choices"][0]["message"]
+            return cast("dict", data["choices"][0]["message"])
         except (KeyError, IndexError, TypeError) as exc:
             raise AssistantError(f"Unexpected answer from DemirMind: {str(data)[:300]}") from exc
 

@@ -179,14 +179,15 @@ def referenced_tables(expression: str, table_names: list[str], relationships: li
     start, *rest = sorted(found)
     needed = set(found)
     for goal in rest:  # shortest path from the first table to each other one
-        prev, queue = {start: None}, [start]
+        prev: dict[str, str | None] = {start: None}
+        queue = [start]
         while queue and goal not in prev:
-            node = queue.pop(0)
-            for nxt in graph.get(node, ()):
+            cur = queue.pop(0)
+            for nxt in graph.get(cur, ()):
                 if nxt not in prev:
-                    prev[nxt] = node
+                    prev[nxt] = cur
                     queue.append(nxt)
-        node = goal if goal in prev else None
+        node: str | None = goal if goal in prev else None
         while node:
             needed.add(node)
             node = prev[node]
@@ -297,8 +298,7 @@ def transplant(target_meta: bytes, target_abf: bytes, scratch_meta: bytes, scrat
         max_new = _copy_rows(src, dst, select)
         skip = ("metadata.sqlitedb", "CryptKey.bin", ".db.xml")
         files = [(f["Path"], read_abf_file(scratch_abf, f)) for f in list_abf_files(scratch_abf)
-                 if not f["Path"].endswith(skip) and re.search(r"\((\d+)\)", f["Path"])
-                 and int(re.search(r"\((\d+)\)", f["Path"]).group(1)) >= id_floor]
+                 if not f["Path"].endswith(skip) and _path_id(f["Path"]) >= id_floor]
         return _finish(dst, target_abf, max_new, files)
 
 
@@ -683,6 +683,12 @@ def add_calculated_column(alias: str, table: str, name: str, expression: str) ->
     size = model.write(new_abf, patch)
     return {"message": f"Calculated column {table}[{name}] added ({col_type}, {len(values):,} rows).",
             "type": col_type, "rows": len(values), "read_tables": sorted({table, *others}), "datamodel_bytes": size}
+
+
+def _path_id(path: str) -> int:
+    """The first ``(id)`` in a storage file path, or -1."""
+    m = re.search(r"\((\d+)\)", path)
+    return int(m.group(1)) if m else -1
 
 
 def _storage(v: Any) -> Any:

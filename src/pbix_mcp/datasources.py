@@ -30,7 +30,7 @@ import json
 import os
 import zlib
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 PREVIEW_ROWS = 200
 DEFAULT_MAX_ROWS = 2_000_000
@@ -208,7 +208,7 @@ class PostgresSource:
 
     def test(self) -> str:
         with self._connect() as conn:
-            return conn.execute("SELECT version()").fetchone()[0]
+            return cast("str", conn.execute("SELECT version()").fetchone()[0])
 
     def tables(self) -> list[dict]:
         sql = ("SELECT table_schema, table_name, table_type FROM information_schema.tables "
@@ -280,7 +280,8 @@ def excel_table(path: str, sheet: str, max_rows: int = DEFAULT_MAX_ROWS) -> Tabl
             raise DataSourceError(f"Sheet {sheet!r} is empty.")
         width = max((i + 1 for i, h in enumerate(header) if h not in (None, "")), default=0)
         names = [str(h) if h not in (None, "") else f"Column{i + 1}" for i, h in enumerate(header[:width])]
-        rows, truncated = [], False
+        rows: list[list[Any]] = []
+        truncated = False
         for raw in it:
             if len(rows) >= max_rows:
                 truncated = True
@@ -347,7 +348,7 @@ def import_table(alias: str, table_name: str, data: TableData) -> dict:
     if not result.get("success"):
         raise DataSourceError(result.get("message") or "Writing the table failed.")
     set_table_query(alias, table_name, data.m)
-    return result
+    return cast("dict", result)
 
 
 def _storage_value(v: Any, col_type: str) -> Any:

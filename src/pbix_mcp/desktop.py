@@ -18,6 +18,7 @@ import socket
 import sys
 import threading
 import time
+from typing import Any, cast
 
 APP_NAME = "pbix Studio"
 
@@ -25,7 +26,7 @@ APP_NAME = "pbix Studio"
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+        return cast("int", s.getsockname()[1])
 
 
 def data_dir() -> str:
@@ -40,7 +41,7 @@ class DialogApi:
     """Native dialogs exposed to the page as ``window.pywebview.api``."""
 
     def __init__(self) -> None:
-        self.window = None
+        self.window: Any = None
 
     def _dialog(self, kind: str, file_types: tuple[str, ...], save_name: str = "", directory: str = ""):
         import webview
@@ -55,17 +56,17 @@ class DialogApi:
         return result if isinstance(result, str) else result[0]
 
     def open_pbix(self) -> str:
-        return self._dialog("open", ("Power BI reports (*.pbix)",))
+        return cast("str", self._dialog("open", ("Power BI reports (*.pbix)",)))
 
     def save_pbix(self, suggested: str = "") -> str:
         directory = os.path.dirname(suggested) if suggested else ""
         path = self._dialog("save", ("Power BI reports (*.pbix)",), os.path.basename(suggested), directory)
         if path and not path.lower().endswith(".pbix"):
             path += ".pbix"
-        return path
+        return cast("str", path)
 
     def open_excel(self) -> str:
-        return self._dialog("open", ("Excel workbooks (*.xlsx;*.xlsm)",))
+        return cast("str", self._dialog("open", ("Excel workbooks (*.xlsx;*.xlsm)",)))
 
 
 def build_app(token: str, port: int, open_mcp: bool = False):
