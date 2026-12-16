@@ -1074,3 +1074,109 @@ function stopPainter() {
 }
 
 $("#btn-model").addEventListener("click", () => openModel());
+
+/* ---------------- AI assistant (DemirMind) ---------------- */
+
+const AI = { polling: null, seen: 0 };
+
+document.querySelectorAll(".pane-tabs button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll(".pane-tabs button").forEach((x) => x.classList.toggle("active", x === b));
+  $("#ai-panel").hidden = b.dataset.pane !== "ai";
+  $("#build-panel").hidden = b.dataset.pane === "ai";
+  if (b.dataset.pane === "ai") loadModels();
+}));
+
+async function loadModels() {
+  const sel = $("#ai-model");
+  try {
+    const [{ models }, settings] = await Promise.all([api("/api/ai/models"), api("/api/settings")]);
+    sel.innerHTML = "";
+    for (const m of models) {
+      const label = m.preset_of ? `★ ${m.name}` + (m.knowledge ? ` · ${m.knowledge} knowledge base${m.knowledge > 1 ? "s" : ""}` : "") : m.name;
+      sel.append(el("option", { value: m.id, title: m.preset_of ? `Preset on ${m.preset_of}` : "Base model" }, label));
+    }
+    if (settings.owui_model && models.some((m) => m.id === settings.owui_model)) sel.value = settings.owui_model;
+    aiNote("");
+  } catch (e) {
+    sel.innerHTML = "";
+    sel.append(el("option", { value: "" }, "Not connected"));
+    aiNote(e.message + " (⚙ above)");
+  }
+}
+
+function aiNote(text) {
+  let n = $("#ai-log .ai-setup");
+  if (!text) { if (n) n.remove(); return; }
+  if (!n) { n = el("div", { class: "ai-note ai-setup" }); $("#ai-log").prepend(n); }
+  n.textContent = text;
+}
+
+function renderAiLog(state) {
+  const log = $("#ai-log");
+  const keep = log.querySelector(".ai-setup");
+  log.innerHTML = "";
+  if (keep) log.append(keep);
+  for (const e of state.log) {
+    if (e.role === "user") log.append(el("div", { class: "ai-msg ai-user" }, e.text));
+    else if (e.role === "assistant") log.append(el("div", { class: "ai-msg ai-assistant" }, e.text));
+    else if (e.role === "knowledge") log.append(el("div", { class: "ai-knowledge" }, "📚 " + e.text));
+    else if (e.role === "note") log.append(el("div", { class: "ai-note" }, e.text));
+    else if (e.role === "tool") {
+      const first = (e.text || "").split("\n")[0];
+      log.append(el("div", { class: "ai-tool" + (e.ok ? "" : " fail") }, el("b", {}, (e.ok ? "✓ " : "✗ ") + e.name.replace(/^pbix_/, "")),
+        e.args ? ` ${e.args}` : "", first ? ` — ${first}` : ""));
+    }
+  }
+  if (state.status === "running") log.append(el("div", { class: "ai-note" }, "Working…"));
+  if (state.status === "error") log.append(el("div", { class: "error" }, state.error));
+  log.scrollTop = log.scrollHeight;
+  $("#ai-send").disabled = state.status === "running";
+  $("#ai-stop").hidden = state.status !== "running";
+}
+
+async function pollAi() {
+  if (!S.alias) return;
+  const st = await api("/api/ai/state?alias=" + encodeURIComponent(S.alias));
+  const tools = st.log.filter((e) => e.role === "tool" && e.ok && e.name !== "search_knowledge").length;
+  renderAiLog(st);
+  if (tools !== AI.seen) { AI.seen = tools; S.data = {}; await Promise.all([refreshState(), refreshFields()]); }
+  if (st.status !== "running") { clearInterval(AI.polling); AI.polling = null; }
+}
+
+$("#ai-send").addEventListener("click", async () => {
+  const text = $("#ai-input").value.trim();
+  if (!text || !S.alias) return toast(S.alias ? "Type a message." : "Open a report first.");
+  const model = $("#ai-model").value;
+  try {
+    await api("/api/ai/send", { alias: S.alias, model, message: text });
+    api("/api/settings", { owui_model: model }).catch(() => {});
+    $("#ai-input").value = "";
+    if (!AI.polling) AI.polling = setInterval(() => pollAi().catch(() => {}), 1000);
+    pollAi();
+  } catch (e) { toast(e.message, 7000); }
+});
+$("#ai-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("#ai-send").click(); });
+$("#ai-stop").addEventListener("click", () => api("/api/ai/stop", { alias: S.alias }));
+$("#ai-clear").addEventListener("click", async () => { await api("/api/ai/reset", { alias: S.alias }); AI.seen = 0; renderAiLog({ status: "idle", log: [] }); });
+
+$("#ai-settings").addEventListener("click", async () => {
+  const st = await api("/api/settings");
+  const url = el("input", { type: "text", value: st.owui_url || "", placeholder: "https://demirmind.bank.local", style: "width:100%" });
+  const key = el("input", { type: "password", placeholder: st.has_owui_api_key ? "•••••• saved — type to replace" : "sk-…", style: "width:100%" });
+  const ca = el("input", { type: "text", value: st.owui_ca_bundle || "", placeholder: "Optional: path to the bank's CA certificate (.pem)", style: "width:100%" });
+  const msg = el("div", {});
+  modal("DemirMind connection", el("div", {},
+    el("label", { class: "field-label" }, "Open WebUI URL", url),
+    el("label", { class: "field-label" }, "API key (Settings → Account → API Keys in Open WebUI)", key),
+    el("label", { class: "field-label" }, "CA certificate", ca),
+    el("p", { class: "muted" }, `The key is stored in ${st.secret_store}, never in a settings file.`), msg), [
+    el("button", { class: "ghost", onclick: closeModal }, "Cancel"),
+    el("button", { class: "primary", onclick: async () => {
+      const body = { owui_url: url.value.trim(), owui_ca_bundle: ca.value.trim() };
+      if (key.value.trim()) body.owui_api_key = key.value.trim();
+      await api("/api/settings", body);
+      try { const { models } = await api("/api/ai/models"); closeModal(); toast(`Connected: ${models.length} model(s).`); loadModels(); }
+      catch (e) { msg.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
+    } }, "Save and test"),
+  ]);
+});

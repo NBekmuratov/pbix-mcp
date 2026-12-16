@@ -261,6 +261,7 @@ class Studio:
         self._data_cache: dict[tuple, dict] = {}
         self._temp_seq = 0
         self.jobs: dict[str, dict] = {}
+        self._assistant = None
         self.list_files, self.open_tool, self.save_tool = authoring.make_file_tools(self.workspace)
 
     # -- files ------------------------------------------------------------
@@ -334,6 +335,34 @@ class Studio:
 
     def close(self, alias: str, force: bool = False) -> dict:
         return self._tool(_srv().pbix_close(alias, force=force))
+
+    # -- AI assistant (DemirMind / Open WebUI) -----------------------------
+
+    @property
+    def assistant(self):
+        if self._assistant is None:
+            from pbix_mcp.assistant import Assistant
+
+            self._assistant = Assistant(self)
+        return self._assistant
+
+    def ai(self, action: str, q, b) -> dict:
+        from pbix_mcp.assistant import AssistantError
+
+        try:
+            if action == "models":
+                return {"models": self.assistant.models()}
+            if action == "state":
+                return self.assistant.state(q.get("alias", ""))
+            if action == "send":
+                return self.assistant.send(b.get("alias", ""), b.get("model", ""), b.get("message", ""))
+            if action == "reset":
+                return self.assistant.reset(b.get("alias", ""))
+            if action == "stop":
+                return self.assistant.stop(b.get("alias", ""))
+        except AssistantError as exc:
+            raise StudioError(str(exc)) from exc
+        raise StudioError(f"Unknown assistant action {action!r}.")
 
     # -- background jobs --------------------------------------------------
 
@@ -1028,6 +1057,9 @@ def build_studio_routes(studio: Studio):
         Route("/api/source/{kind}", endpoint_kind(studio.source), methods=["POST"]),
         Route("/api/job", endpoint(lambda q, b: studio.job(q.get("id", "")))),
         Route("/api/model", endpoint(lambda q, b: studio.model(q.get("alias", "")))),
+        Route("/api/ai/models", endpoint(lambda q, b: studio.ai("models", q, b))),
+        Route("/api/ai/state", endpoint(lambda q, b: studio.ai("state", q, b))),
+        Route("/api/ai/{kind}", endpoint_kind(lambda kind, b: studio.ai(kind, {}, b)), methods=["POST"]),
         Route("/api/theme", endpoint(lambda q, b: studio.theme(q.get("alias", "")))),
         Route("/api/model/column", endpoint(lambda q, b: studio.column_props(b.get("alias", ""), b)),
               methods=["POST"]),

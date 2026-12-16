@@ -28,6 +28,25 @@
   </section>
 
   <aside id="viz-pane" class="pane">
+    <div class="tabs pane-tabs">
+      <button data-pane="build" class="active">Build</button>
+      <button data-pane="ai">AI assistant</button>
+    </div>
+    <div id="ai-panel" hidden>
+      <div class="row" style="margin-top:0">
+        <select id="ai-model" style="flex:1;min-width:0" title="DemirMind model or preset"></select>
+        <button id="ai-settings" class="ghost" title="DemirMind connection">⚙</button>
+      </div>
+      <div id="ai-log"></div>
+      <textarea id="ai-input" rows="3" placeholder="e.g. Add a measure for active customers per our definition and chart it by region"></textarea>
+      <div class="row">
+        <button id="ai-send" class="primary">Send</button>
+        <button id="ai-stop" class="ghost" hidden>Stop</button>
+        <span class="spacer"></span>
+        <button id="ai-clear" class="ghost" title="Start a new conversation">Clear</button>
+      </div>
+    </div>
+    <div id="build-panel">
     <h2>Visualizations</h2>
     <div id="viz-types"></div>
     <div id="viz-mode" class="muted"></div>
@@ -39,6 +58,7 @@
     </div>
     <div id="viz-error" class="error" hidden></div>
     <div id="selected-info"></div>
+    </div>
   </aside>
 
   <aside id="data-pane" class="pane">
