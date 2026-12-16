@@ -551,6 +551,134 @@ class Studio:
         with self.lock:
             return self._tool(_srv().pbix_add_page(alias, name or "New page"))
 
+    # -- model ------------------------------------------------------------
+
+    def theme(self, alias: str) -> dict:
+        raw = json.loads(_srv().pbix_get_theme(alias))
+        if not raw.get("success"):
+            return {}
+        text = raw.get("message", "")
+        try:
+            return json.loads(text[text.index("{"):])
+        except (ValueError, json.JSONDecodeError):
+            return {}
+
+    def model(self, alias: str) -> dict:
+        info = self._info(alias)
+        from pbix_mcp.formats.model_reader import ModelReader
+
+        reader = ModelReader(info["path"], work_dir=info["work_dir"])
+        stats = {r["TableName"]: r.get("RowCount") for r in reader.statistics}
+        calc_tables = {r["TableName"] for r in reader._query_metadata(
+            "SELECT t.Name AS TableName FROM [Table] t JOIN Partition p ON p.TableID = t.ID WHERE p.Type = 2")}
+        cols = reader._query_metadata(
+            """SELECT t.Name AS tbl, COALESCE(c.ExplicitName, c.InferredName) AS col, c.Type AS type,
+                      c.IsHidden AS hidden, c.FormatString AS fmt, c.SummarizeBy AS summarize,
+                      c.ExplicitDataType AS edt, c.InferredDataType AS idt, c.Expression AS expr,
+                      COALESCE(s.ExplicitName, s.InferredName) AS sort_by
+               FROM [Column] c JOIN [Table] t ON t.ID = c.TableID LEFT JOIN [Column] s ON s.ID = c.SortByColumnID
+               WHERE t.ModelID = 1 AND c.Type <> 3 AND t.Name NOT LIKE 'H$%' AND t.Name NOT LIKE 'R$%'
+                 AND t.Name NOT LIKE 'U$%' AND t.Name NOT LIKE 'LocalDateTable%'
+                 AND t.Name NOT LIKE 'DateTableTemplate%'""")
+        amo = {2: "Text", 6: "Whole number", 8: "Decimal", 9: "Date/time", 10: "Fixed decimal", 11: "True/false"}
+        tables: dict[str, dict] = {}
+        for c in cols:
+            t = tables.setdefault(c["tbl"], {"name": c["tbl"], "rows": stats.get(c["tbl"]),
+                                             "calculated": c["tbl"] in calc_tables, "columns": []})
+            t["columns"].append({"name": c["col"], "calculated": c["type"] == 2, "hidden": bool(c["hidden"]),
+                                 "format": c["fmt"] or "", "summarize_by": c["summarize"],
+                                 "type": amo.get(c["edt"] if c["edt"] in amo else c["idt"], "Text"),
+                                 "expression": c["expr"] or "", "sort_by": c["sort_by"] or ""})
+        rels = [{"from": f"{r['FromTableName']}[{r['FromColumnName']}]", "to": f"{r['ToTableName']}[{r['ToColumnName']}]",
+                 "active": bool(r.get("IsActive")), "both": r.get("CrossFilteringBehavior") == 2}
+                for r in reader.relationships
+                if not str(r["FromTableName"]).startswith(("LocalDateTable", "DateTableTemplate"))]
+        return {"tables": sorted(tables.values(), key=lambda t: t["name"].lower()), "relationships": rels}
+
+    def model_edit(self, alias: str, kind: str, body: dict) -> dict:
+        """Start an in-place calculated table / column / relationship edit."""
+        self._info(alias)
+        calls = {
+            "calc-table": lambda: authoring.pbix_add_calculated_table(alias, body.get("name", ""),
+                                                                      body.get("expression", "")),
+            "calc-column": lambda: authoring.pbix_add_calculated_column(alias, body.get("table", ""),
+                                                                        body.get("name", ""),
+                                                                        body.get("expression", "")),
+            "relationship": lambda: authoring.pbix_add_relationship(alias, body.get("from", ""), body.get("to", ""),
+                                                                    bool(body.get("both"))),
+        }
+        if kind not in calls:
+            raise StudioError(f"Unknown model edit {kind!r}.")
+
+        def run():
+            with self.lock, self.engine_lock:
+                result = json.loads(calls[kind]())
+                self._data_cache.clear()
+            if not result.get("success"):
+                raise StudioError(result.get("message") or "The change failed.")
+            return {"message": result["message"]}
+
+        return self.start_job(kind, run)
+
+    def column_props(self, alias: str, body: dict) -> dict:
+        table, column = body.get("table", ""), body.get("column", "")
+        changes = []
+        with self.lock:
+            for key, prop in (("format", "FormatString"), ("description", "Description")):
+                if key in body:
+                    changes.append(self._tool(_srv().pbix_datamodel_modify_column(alias, table, column, prop,
+                                                                                    str(body[key] or "")))["message"])
+            if "hidden" in body:
+                changes.append(self._tool(_srv().pbix_datamodel_modify_column(
+                    alias, table, column, "IsHidden", "1" if body["hidden"] else "0"))["message"])
+            if "summarize_by" in body:
+                changes.append(self._tool(_srv().pbix_datamodel_modify_column(
+                    alias, table, column, "SummarizeBy", str(int(body["summarize_by"]))))["message"])
+            if "sort_by" in body:
+                changes.append(self._tool(_srv().pbix_set_sort_by_column(alias, table, column,
+                                                                         body.get("sort_by") or ""))["message"])
+            self._data_cache.clear()
+        return {"message": f"{len(changes)} propert{'y' if len(changes) == 1 else 'ies'} updated."}
+
+    def format_visual(self, alias: str, page: int, index: int, fmt: dict) -> dict:
+        with self.lock:
+            return self._tool(_srv().pbix_format_visual(alias, page, index, json.dumps(fmt)))
+
+    def copy_format(self, alias: str, page: int, source: int, targets: list[int]) -> dict:
+        """Format painter: copy a visual's formatting onto others.
+
+        Container formatting (title, background, border, shadow, header) is
+        copied between any visuals; visual-specific formatting (axes, labels,
+        legend, colours) only between visuals of the same type. A slicer's
+        selection ("general") is never copied.
+        """
+        with self.lock:
+            info = self._info(alias)
+            layout = _srv()._get_layout(info["work_dir"])
+            containers = layout["sections"][page]["visualContainers"]
+            src = json.loads(containers[source]["config"]).get("singleVisual", {})
+            copied = 0
+            for i in targets:
+                if i == source:
+                    continue
+                cfg = json.loads(containers[i]["config"])
+                sv = cfg.get("singleVisual")
+                if sv is None:
+                    continue
+                if "vcObjects" in src:
+                    sv["vcObjects"] = json.loads(json.dumps(src["vcObjects"]))
+                if sv.get("visualType") == src.get("visualType"):
+                    keep = (sv.get("objects") or {}).get("general")
+                    sv["objects"] = {k: v for k, v in json.loads(json.dumps(src.get("objects") or {})).items()
+                                     if k != "general"}
+                    if keep is not None:
+                        sv["objects"]["general"] = keep
+                containers[i]["config"] = json.dumps(cfg, ensure_ascii=False)
+                copied += 1
+            _srv()._set_layout(info["work_dir"], layout)
+            info["modified"] = True
+        return {"message": f"Formatting copied to {copied} visual{'s' if copied != 1 else ''}."}
+
     # -- data -------------------------------------------------------------
 
     def _data_key(self, alias: str, info: dict, layout: dict, sec: dict, container: dict) -> tuple:
@@ -899,6 +1027,17 @@ def build_studio_routes(studio: Studio):
         Route("/api/source/import", endpoint(lambda q, b: studio.import_source(b)), methods=["POST"]),
         Route("/api/source/{kind}", endpoint_kind(studio.source), methods=["POST"]),
         Route("/api/job", endpoint(lambda q, b: studio.job(q.get("id", "")))),
+        Route("/api/model", endpoint(lambda q, b: studio.model(q.get("alias", "")))),
+        Route("/api/theme", endpoint(lambda q, b: studio.theme(q.get("alias", "")))),
+        Route("/api/model/column", endpoint(lambda q, b: studio.column_props(b.get("alias", ""), b)),
+              methods=["POST"]),
+        Route("/api/model/{kind}", endpoint_kind(lambda kind, b: studio.model_edit(b.get("alias", ""), kind, b)),
+              methods=["POST"]),
+        Route("/api/visual/format", endpoint(lambda q, b: studio.format_visual(
+            b["alias"], int(b["page"]), int(b["index"]), b.get("format") or {})), methods=["POST"]),
+        Route("/api/visual/copy-format", endpoint(lambda q, b: studio.copy_format(
+            b["alias"], int(b["page"]), int(b["source"]), [int(i) for i in b.get("targets") or []])),
+              methods=["POST"]),
         Route("/api/settings", endpoint(lambda q, b: studio.settings.public())),
         Route("/api/settings", endpoint(lambda q, b: (studio.settings.update(b), studio.settings.public())[1]),
               methods=["POST"], name="save-settings"),

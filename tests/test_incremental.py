@@ -167,3 +167,20 @@ def test_edits_survive_save_and_reopen(alias, tmp_path):
             assert "DataModel" in z.namelist()
     finally:
         server.pbix_close(name, force=True)
+
+
+def test_loaded_dax_context_is_patched_not_reloaded(alias):
+    """A large model's context takes minutes to load; edits patch it, with results equal to a reload."""
+    _value(alias, "Total")  # load the context
+    inc.add_calculated_table(alias, "ByCountry", 'SUMMARIZECOLUMNS(Region[Country], "Amt", SUM(Sales[Amount]))')
+    inc.add_calculated_column(alias, "Sales", "Size", 'IF(Sales[Amount] > 6, "Big", "Small")')
+    assert alias in server._dax_cache
+    measures = {"A": "SUM(ByCountry[Amt])", "B": 'CALCULATE(COUNTROWS(Sales), Sales[Size] = "Big")',
+                "C": 'CALCULATE([Total], Region[Country] = "KG")'}
+    for m, e in measures.items():
+        server.pbix_datamodel_add_measure(alias, "Sales", m, e)
+    warm = {m: _value(alias, m) for m in measures}
+    grouped_warm = json.loads(server.pbix_evaluate_dax_grouped(alias, "Total", "Sales.Size"))["data"]["groups"]
+    server._dax_cache.pop(alias)
+    assert warm == {m: _value(alias, m) for m in measures} == {"A": 23.0, "B": 2, "C": 16.0}
+    assert grouped_warm == json.loads(server.pbix_evaluate_dax_grouped(alias, "Total", "Sales.Size"))["data"]["groups"]

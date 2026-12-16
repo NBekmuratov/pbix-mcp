@@ -129,14 +129,27 @@ class Model:
         td = read_table_from_abf(self.abf, name, self.meta, include_calculated=True)
         return {"columns": list(td.get("columns") or []), "rows": [list(r) for r in td.get("rows") or []]}
 
-    def write(self, new_abf: bytes) -> int:
+    def write(self, new_abf: bytes, patch=None) -> int:
+        """Store the edited model. ``patch(ctx)`` updates a loaded DAX context in place.
+
+        Reloading the context of a large model costs minutes, so an edit that
+        knows what it added (a table, a column, a relationship) patches it
+        instead; any failure falls back to a reload on the next evaluation.
+        """
         from pbix_mcp.formats.datamodel_roundtrip import compress_datamodel
 
         new_dm = compress_datamodel(new_abf, original_dm=self.dm_bytes)
         with open(self.dm_path, "wb") as fh:
             fh.write(new_dm)
         self.info["modified"] = True
-        _server()._dax_cache.pop(self.alias, None)
+        cache = _server()._dax_cache
+        ctx = cache.pop(self.alias, None)
+        if ctx is not None and patch is not None:
+            try:
+                patch(ctx)
+                cache[self.alias] = ctx
+            except Exception:  # noqa: BLE001 - a reload is always correct
+                cache.pop(self.alias, None)
         return len(new_dm)
 
 
@@ -328,7 +341,18 @@ def add_calculated_table(alias: str, name: str, expression: str) -> dict:
         flip_to_calculated_table(conn, {"table": name, "expression": expression})
 
     new_abf = transplant(model.meta, model.abf, scratch_meta, scratch_abf, floor, edit_scratch=flip)
-    size = model.write(new_abf)
+    raw_rows = [[r.get(c) if isinstance(r, dict) else r[i] for i, c in enumerate(cols)]
+                for r in (dict(zip(cols, x)) if not isinstance(x, dict) else x for x in result["rows"])]
+
+    def patch(ctx):
+        from pbix_mcp.dax.engine import mark_declared_types
+
+        ctx["tables"][name] = {"columns": list(cols), "rows": raw_rows}
+        mark_declared_types(ctx["tables"], {name: {c["name"]: c["data_type"] for c in col_specs}})
+        if isinstance(ctx.get("model_columns"), dict):
+            ctx["model_columns"][name] = set(cols)
+
+    size = model.write(new_abf, patch)
     return {"message": f"Calculated table '{name}' added: {len(rows):,} rows, columns "
                        f"{', '.join(c['name'] + ' (' + c['data_type'] + ')' for c in col_specs)}.",
             "rows": len(rows), "columns": col_specs, "read_tables": sorted(needed), "datamodel_bytes": size}
@@ -522,7 +546,14 @@ def add_relationship(alias: str, from_table: str, from_column: str, to_table: st
                 else read_abf_file(scratch_abf, f)
             files.append((text(f["Path"]), data))
         new_abf = _finish(dst, model.abf, max_new, files)
-    size = model.write(new_abf)
+
+    def patch(ctx):
+        ctx.setdefault("relationships", []).append({
+            "FromTable": from_table, "FromColumn": from_column, "ToTable": to_table, "ToColumn": to_column,
+            "IsActive": 1 if active else 0, "CrossFilteringBehavior": 2 if both_directions else 1,
+            "FromCardinality": 2, "ToCardinality": 1, "JoinOnDateBehavior": 1})
+
+    size = model.write(new_abf, patch)
     direction = "both directions" if both_directions else "single direction"
     msg = (f"Relationship {from_table}[{from_column}] -> {to_table}[{to_column}] added (many-to-one, {direction}, "
            f"{'active' if active else 'inactive'}). {len(index) - 3:,} distinct keys, {ri['unmatched']:,} without a "
@@ -637,7 +668,19 @@ def add_calculated_column(alias: str, table: str, name: str, expression: str) ->
         files = [(text(f["Path"]), read_abf_file(scratch_abf, f)) for f in list_abf_files(scratch_abf)
                  if f"({col['ID']})" in f["Path"]]
         new_abf = _finish(dst, model.abf, max_new, files)
-    size = model.write(new_abf)
+
+    def patch(ctx):
+        t = ctx["tables"][table]
+        if len(t["rows"]) != len(values):
+            raise ValueError("row count changed")
+        t["columns"] = list(t["columns"]) + [name]
+        t["rows"] = [list(r) + [v] for r, v in zip(t["rows"], values)]
+        if isinstance(t.get("declared_types"), dict):
+            t["declared_types"][name] = col_type
+        if isinstance(ctx.get("model_columns"), dict):
+            ctx["model_columns"].setdefault(table, set()).add(name)
+
+    size = model.write(new_abf, patch)
     return {"message": f"Calculated column {table}[{name}] added ({col_type}, {len(values):,} rows).",
             "type": col_type, "rows": len(values), "read_tables": sorted({table, *others}), "datamodel_bytes": size}
 

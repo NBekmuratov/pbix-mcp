@@ -1,7 +1,8 @@
 /* pbix Studio — vanilla JS, no dependencies, nothing loaded from the network. */
 "use strict";
 
-const PALETTE = ["#118DFF", "#12239E", "#E66C37", "#6B007B", "#E044A7", "#744EC2", "#D9B300", "#D64550"];
+const DEFAULT_PALETTE = ["#118DFF", "#12239E", "#E66C37", "#6B007B", "#E044A7", "#744EC2", "#D9B300", "#D64550"];
+let PALETTE = [...DEFAULT_PALETTE];
 const GRID = 10;
 
 const CHARTS = {
@@ -49,7 +50,7 @@ const ICONS = {
 const S = {
   alias: null, state: null, page: 0, fields: null, selected: null, live: true,
   build: { chart: "bar", category: [], values: [], legend: [] }, editing: null,
-  data: {}, queue: [], busy: false, dragging: false, scale: 1, loadingNote: false,
+  data: {}, queue: [], busy: false, dragging: false, scale: 1, loadingNote: false, painter: null, desktop: false,
 };
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -122,25 +123,50 @@ const fmtCat = (v) => {
 /* ---------------- files and state ---------------- */
 
 async function loadFiles() {
-  const { files, open } = await api("/api/files");
+  const { files, open, desktop } = await api("/api/files");
+  S.desktop = !!desktop;
   const sel = $("#file-select");
   sel.innerHTML = "";
-  sel.append(el("option", { value: "" }, files.length ? "Open a report…" : "No .pbix files in the workspace"));
-  for (const f of files) sel.append(el("option", { value: f }, f + (open[f] ? "  (open)" : "")));
+  if (desktop) {
+    sel.append(el("option", { value: "" }, "Recent reports…"));
+    sel.append(el("option", { value: "__open__" }, "Open a .pbix file…"));
+  } else {
+    sel.append(el("option", { value: "" }, files.length ? "Open a report…" : "No .pbix files in the workspace"));
+  }
+  for (const f of files) {
+    const label = desktop ? f.split(/[\\/]/).pop() + "  —  " + f : f;
+    sel.append(el("option", { value: f, title: f }, label + (open[f] ? "  (open)" : "")));
+  }
+  if (S.state && S.state.file) sel.value = S.state.file;
   const want = new URLSearchParams(location.hash.slice(1)).get("file");
   if (want && files.includes(want)) { sel.value = want; await openFile(want); }
 }
 
+async function pickFile(kind) {
+  const api_ = window.pywebview && window.pywebview.api;
+  if (api_) return kind === "excel" ? api_.open_excel() : api_.open_pbix();
+  return prompt("Full path of the .pbix file") || "";
+}
+
 async function openFile(file) {
+  if (file === "__open__") { file = await pickFile("pbix"); $("#file-select").value = ""; }
   if (!file) return;
   setBanner("Opening " + file + "…");
   try {
     const { alias } = await api("/api/open", { file });
     S.alias = alias; S.data = {}; S.selected = null; S.editing = null; S.page = 0;
     location.hash = "file=" + encodeURIComponent(file);
+    await loadTheme();
     await Promise.all([refreshState(), refreshFields()]);
     setBanner("");
   } catch (e) { setBanner(e.message, true); }
+}
+
+async function loadTheme() {
+  try {
+    const t = await api("/api/theme?alias=" + encodeURIComponent(S.alias));
+    PALETTE = (t.dataColors && t.dataColors.length) ? t.dataColors : [...DEFAULT_PALETTE];
+  } catch { PALETTE = [...DEFAULT_PALETTE]; }
 }
 
 async function refreshState() {
@@ -380,7 +406,7 @@ function legendSvg(d, w) {
   if (d.series.length < 2) return ["", 0];
   let x = 4, out = "";
   d.series.forEach((s, i) => {
-    out += `<rect x="${x}" y="2" width="9" height="9" fill="${PALETTE[i % 8]}"/><text x="${x + 12}" y="10">${esc(s.name)}</text>`;
+    out += `<rect x="${x}" y="2" width="9" height="9" fill="${PALETTE[i % PALETTE.length]}"/><text x="${x + 12}" y="10">${esc(s.name)}</text>`;
     x += 22 + Math.min(120, s.name.length * 6);
   });
   return [out, 16];
@@ -415,7 +441,7 @@ function columnSvg(d, w, h) {
       const bh = (ph * v) / max;
       const x = left + band * i + band * 0.15 + (stacked ? 0 : bw * j);
       const y = top + ph - bh - (stacked ? (ph * acc) / max : 0);
-      out += `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${PALETTE[j % 8]}"><title>${esc(fmtCat(c))}: ${esc(fmtValue(s.values[i], d.format))}</title></rect>`;
+      out += `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${PALETTE[j % PALETTE.length]}"><title>${esc(fmtCat(c))}: ${esc(fmtValue(s.values[i], d.format))}</title></rect>`;
       acc += v;
     });
     const every = Math.ceil(n / Math.max(1, Math.floor(pw / 60)));
@@ -446,7 +472,7 @@ function barSvg(d, w, h) {
       const bw = (pw * v) / max;
       const y = top + band * i + band * 0.15 + (stacked ? 0 : bh * j);
       const x = left + (stacked ? (pw * acc) / max : 0);
-      out += `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${PALETTE[j % 8]}"><title>${esc(fmtCat(c))}: ${esc(fmtValue(s.values[i], d.format))}</title></rect>`;
+      out += `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${PALETTE[j % PALETTE.length]}"><title>${esc(fmtCat(c))}: ${esc(fmtValue(s.values[i], d.format))}</title></rect>`;
       acc += v;
     });
     if (band >= 9) {
@@ -476,9 +502,9 @@ function lineSvg(d, w, h, area, stacked) {
     const pts = vals.map((v, i) => (typeof v === "number" ? `${X(i)},${Y(v)}` : null)).filter(Boolean);
     if (!pts.length) return;
     if (area) {
-      out += `<polygon points="${X(0)},${Y(Math.max(min, 0))} ${pts.join(" ")} ${X(n - 1)},${Y(Math.max(min, 0))}" fill="${PALETTE[j % 8]}" opacity=".35"/>`;
+      out += `<polygon points="${X(0)},${Y(Math.max(min, 0))} ${pts.join(" ")} ${X(n - 1)},${Y(Math.max(min, 0))}" fill="${PALETTE[j % PALETTE.length]}" opacity=".35"/>`;
     }
-    out += `<polyline points="${pts.join(" ")}" fill="none" stroke="${PALETTE[j % 8]}" stroke-width="2"/>`;
+    out += `<polyline points="${pts.join(" ")}" fill="none" stroke="${PALETTE[j % PALETTE.length]}" stroke-width="2"/>`;
   });
   const every = Math.ceil(n / Math.max(1, Math.floor(pw / 70)));
   d.categories.forEach((c, i) => {
@@ -499,13 +525,13 @@ function pieSvg(d, w, h, donut) {
     const p = (a) => `${cx + r * Math.cos(a)},${cy + r * Math.sin(a)}`;
     const path = vals.length === 1 ? `M${cx - r},${cy}a${r},${r} 0 1,0 ${2 * r},0a${r},${r} 0 1,0 ${-2 * r},0`
       : `M${cx},${cy}L${p(a0)}A${r},${r} 0 ${large} 1 ${p(a1)}Z`;
-    out += `<path d="${path}" fill="${PALETTE[i % 8]}" stroke="#fff"><title>${esc(fmtCat(d.categories[i]))}: ${esc(fmtValue(v, d.format))} (${((100 * v) / total).toFixed(1)}%)</title></path>`;
+    out += `<path d="${path}" fill="${PALETTE[i % PALETTE.length]}" stroke="#fff"><title>${esc(fmtCat(d.categories[i]))}: ${esc(fmtValue(v, d.format))} (${((100 * v) / total).toFixed(1)}%)</title></path>`;
     a0 = a1;
   });
   if (donut) out += `<circle cx="${cx}" cy="${cy}" r="${r * 0.55}" fill="#fff"/>`;
   const lx = 2 * r + 20;
   d.categories.slice(0, Math.floor(h / 15)).forEach((c, i) => {
-    out += `<rect x="${lx}" y="${6 + i * 15}" width="9" height="9" fill="${PALETTE[i % 8]}"/><text x="${lx + 13}" y="${14 + i * 15}">${esc(fmtCat(c).slice(0, 20))}</text>`;
+    out += `<rect x="${lx}" y="${6 + i * 15}" width="9" height="9" fill="${PALETTE[i % PALETTE.length]}"/><text x="${lx + 13}" y="${14 + i * 15}">${esc(fmtCat(c).slice(0, 20))}</text>`;
   });
   return svg(w, h, out);
 }
@@ -545,13 +571,17 @@ function renderSelection() {
   box.append(el("div", {}, el("b", {}, prettyType(v.type)), el("span", { class: "muted" }, `  ${Math.round(v.x)}, ${Math.round(v.y)} · ${Math.round(v.width)}×${Math.round(v.height)}`)));
   for (const f of v.fields) box.append(el("div", { class: "fld" }, `${f.role}: ${f.label}`));
   if (!VT_TO_CHART[v.type]) box.append(el("div", { class: "muted fld" }, "This visual type can be moved, resized or deleted here, not re-bound."));
-  box.append(el("div", { class: "row" }, el("button", { class: "danger", onclick: () => deleteVisual(v.index) }, "Delete visual")));
+  box.append(formatSection(v));
+  box.append(el("div", { class: "row" },
+    el("button", { onclick: () => startPainter(v.index), title: "Then click the visuals to format; Esc to finish" }, "Copy format to…"),
+    el("button", { class: "danger", onclick: () => deleteVisual(v.index) }, "Delete")));
 }
 
 function snap(n) { return Math.round(n / GRID) * GRID; }
 
 function startDrag(e, v, node) {
   if (e.button !== 0) return;
+  if (S.painter !== undefined && S.painter !== null) { e.preventDefault(); paintOnto(v.index); return; }
   e.preventDefault();
   if (S.selected !== v.index) select(v.index);
   const resizing = e.target.classList.contains("handle");
@@ -603,7 +633,7 @@ document.addEventListener("keydown", (e) => {
   const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName) || !$("#modal").hidden;
   if (typing) return;
   if ((e.key === "Delete" || e.key === "Backspace") && S.selected !== null) { e.preventDefault(); deleteVisual(S.selected); }
-  if (e.key === "Escape") select(null);
+  if (e.key === "Escape") { if (S.painter !== null && S.painter !== undefined) stopPainter(); else select(null); }
 });
 $("#canvas-scroll").addEventListener("pointerdown", (e) => {
   if (e.target.id === "canvas-scroll" || e.target.id === "page") select(null);
@@ -646,6 +676,7 @@ function fieldItem(kind, table, name, hidden, type) {
     e.dataTransfer.effectAllowed = "copy";
   });
   if (kind === "measure") item.addEventListener("click", () => openMeasureEditor(name));
+  else item.addEventListener("click", () => openColumnEditor(table, name));
   return item;
 }
 $("#field-search").addEventListener("input", renderFields);
@@ -819,8 +850,17 @@ $("#btn-new-measure").addEventListener("click", () => S.alias && S.fields && ope
 
 /* ---------------- save ---------------- */
 
-$("#btn-save").addEventListener("click", () => {
+$("#btn-save").addEventListener("click", async () => {
   if (!S.alias) return;
+  if (S.desktop && window.pywebview && window.pywebview.api) {
+    const target = await window.pywebview.api.save_pbix(S.state.file.replace(/\.pbix$/i, " - edited.pbix"));
+    if (!target) return;
+    try {
+      const res = await api("/api/save", { alias: S.alias, file: target, overwrite: true });
+      toast(res.message.split("\n")[0], 6000); await refreshState(); loadFiles();
+    } catch (e) { toast(e.message, 8000); }
+    return;
+  }
   const stem = S.state.file.replace(/\.pbix$/i, "");
   const nameIn = el("input", { type: "text", value: `${stem} - edited.pbix`, style: "width:100%" });
   const over = el("input", { type: "checkbox" });
@@ -855,3 +895,182 @@ setInterval(async () => {
 
 renderBuilder();
 loadFiles().catch((e) => setBanner(e.message, true));
+
+/* ---------------- jobs ---------------- */
+
+async function runJob(path, body, label) {
+  setBanner(label + "…");
+  try {
+    const { job } = await api(path, body);
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 700));
+      const st = await api("/api/job?id=" + job);
+      if (st.status === "done") { setBanner(""); return st.result; }
+      if (st.status === "error") throw new Error(st.message);
+    }
+  } catch (e) { setBanner(""); throw e; }
+}
+
+/* ---------------- model dialog ---------------- */
+
+function daxBox(value = "") {
+  const t = el("textarea", { spellcheck: "false" });
+  t.value = value;
+  return t;
+}
+
+async function checkDax(text, out) {
+  const r = await api("/api/validate", { alias: S.alias, expression: text });
+  out.innerHTML = r.errors.length ? `<div class="error">${esc(r.errors.join("\n"))}</div>` : `<div class="ok">DAX check passed.</div>`;
+  return !r.errors.length;
+}
+
+async function openModel(tab = "relationships") {
+  if (!S.alias) return;
+  let model;
+  try { model = await api("/api/model?alias=" + encodeURIComponent(S.alias)); } catch (e) { return toast(e.message); }
+  const tables = model.tables.map((t) => t.name);
+  const tabs = el("div", { class: "tabs" });
+  const body = el("div", {});
+  const msg = el("div", {});
+  const show = (name) => {
+    tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+    body.innerHTML = ""; msg.innerHTML = "";
+    body.append(views[name]());
+  };
+  const colOptions = () => model.tables.flatMap((t) => t.columns.map((c) => `'${t.name.replace(/'/g, "''")}'[${c.name}]`));
+  const run = async (path, payload, label, after) => {
+    msg.innerHTML = "";
+    try {
+      const r = await runJob(path, { alias: S.alias, ...payload }, label);
+      closeModal(); toast(r.message, 7000);
+      S.data = {}; await Promise.all([refreshFields(), refreshState()]);
+      if (after) after();
+    } catch (e) { msg.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
+  };
+  const views = {
+    relationships: () => {
+      const list = el("table", { class: "vtable" }, el("thead", {}, el("tr", {}, el("th", {}, "From (many)"), el("th", {}, "To (one)"), el("th", {}, "Active"), el("th", {}, "Direction"))),
+        el("tbody", {}, model.relationships.map((r) => el("tr", {}, el("td", {}, r.from), el("td", {}, r.to), el("td", {}, r.active ? "yes" : "no"), el("td", {}, r.both ? "both" : "single")))));
+      const fromIn = el("input", { list: "cols-dl", placeholder: "'Fact'[key]", style: "width:100%" });
+      const toIn = el("input", { list: "cols-dl", placeholder: "'Dim'[key]", style: "width:100%" });
+      const both = el("input", { type: "checkbox" });
+      const dl = el("datalist", { id: "cols-dl" }, colOptions().map((c) => el("option", { value: c })));
+      return el("div", {}, el("div", { style: "max-height:220px;overflow:auto" }, list),
+        el("h4", {}, "New relationship"), dl,
+        el("div", { class: "grid2" }, el("label", { class: "field-label" }, "From column (many side)", fromIn),
+          el("label", { class: "field-label" }, "To column (one side, unique)", toIn)),
+        el("label", { class: "row" }, both, "Cross-filter in both directions"),
+        el("p", { class: "muted" }, "Created inactive if an active path already connects the two tables."),
+        el("div", { class: "row end" }, el("button", { class: "primary", onclick: () =>
+          run("/api/model/relationship", { from: fromIn.value.trim(), to: toIn.value.trim(), both: both.checked }, "Adding relationship") }, "Add relationship")));
+    },
+    column: () => {
+      const tableIn = el("select", {}, tables.map((t) => el("option", { value: t }, t)));
+      const nameIn = el("input", { type: "text", placeholder: "Column name" });
+      const dax = daxBox();
+      const check = el("div", {});
+      return el("div", {}, el("div", { class: "grid2" }, el("label", { class: "field-label" }, "Table", tableIn),
+        el("label", { class: "field-label" }, "Name", nameIn)),
+        el("label", { class: "field-label" }, "DAX, evaluated for each row (e.g. Sales[Qty] * Sales[Price])", dax), check,
+        el("p", { class: "muted" }, "Computed in place. Tables over 1,048,576 rows: add the column in Power BI Desktop."),
+        el("div", { class: "row end" }, el("button", { onclick: () => checkDax(dax.value, check) }, "Check DAX"),
+          el("button", { class: "primary", onclick: () => run("/api/model/calc-column",
+            { table: tableIn.value, name: nameIn.value.trim(), expression: dax.value }, "Computing the column") }, "Add column")));
+    },
+    table: () => {
+      const nameIn = el("input", { type: "text", placeholder: "Table name" });
+      const dax = daxBox();
+      const check = el("div", {});
+      return el("div", {}, el("label", { class: "field-label" }, "Name", nameIn),
+        el("label", { class: "field-label" }, "DAX table expression (e.g. SUMMARIZECOLUMNS(...), CALENDAR(...))", dax), check,
+        el("div", { class: "row end" }, el("button", { onclick: () => checkDax(dax.value, check) }, "Check DAX"),
+          el("button", { class: "primary", onclick: () => run("/api/model/calc-table",
+            { name: nameIn.value.trim(), expression: dax.value }, "Computing the table") }, "Add table")));
+    },
+  };
+  for (const [key, label] of [["relationships", "Relationships"], ["column", "New calculated column"], ["table", "New calculated table"]]) {
+    tabs.append(el("button", { "data-tab": key, onclick: () => show(key) }, label));
+  }
+  modal("Model", el("div", {}, tabs, body, msg), [el("button", { class: "ghost", onclick: closeModal }, "Close")]);
+  show(tab);
+}
+
+/* ---------------- column properties ---------------- */
+
+async function openColumnEditor(table, column) {
+  let model;
+  try { model = await api("/api/model?alias=" + encodeURIComponent(S.alias)); } catch (e) { return toast(e.message); }
+  const t = model.tables.find((x) => x.name === table);
+  const c = t && t.columns.find((x) => x.name === column);
+  if (!c) return toast("Column not found.");
+  const fmt = el("input", { type: "text", value: c.format, placeholder: "#,0 | 0.0% | dd.MM.yyyy" });
+  const hidden = el("input", { type: "checkbox", checked: c.hidden });
+  const summarize = el("select", {}, [[1, "Default"], [2, "Don't summarize"], [3, "Sum"], [5, "Min"], [6, "Max"], [7, "Count"], [8, "Average"], [9, "Count distinct"]]
+    .map(([v, l]) => el("option", { value: v, selected: Number(c.summarize_by) === v }, l)));
+  const sortBy = el("select", {}, [el("option", { value: "" }, "(none)"), ...t.columns.filter((x) => x.name !== column)
+    .map((x) => el("option", { value: x.name, selected: x.name === c.sort_by }, x.name))]);
+  const msg = el("div", {});
+  const body = el("div", {},
+    el("p", { class: "muted" }, `${c.type}${c.calculated ? " · calculated: " + c.expression : ""}`),
+    el("div", { class: "grid2" }, el("label", { class: "field-label" }, "Format string", fmt),
+      el("label", { class: "field-label" }, "Summarize by", summarize)),
+    el("div", { class: "grid2" }, el("label", { class: "field-label" }, "Sort by column", sortBy),
+      el("label", { class: "row" }, hidden, "Hidden")), msg);
+  modal(`${table}[${column}]`, body, [
+    el("button", { class: "ghost", onclick: closeModal }, "Cancel"),
+    el("button", { class: "primary", onclick: async () => {
+      const changes = { alias: S.alias, table, column };
+      if (fmt.value !== c.format) changes.format = fmt.value;
+      if (hidden.checked !== c.hidden) changes.hidden = hidden.checked;
+      if (Number(summarize.value) !== Number(c.summarize_by)) changes.summarize_by = Number(summarize.value);
+      if (sortBy.value !== c.sort_by) changes.sort_by = sortBy.value;
+      try { const r = await api("/api/model/column", changes); closeModal(); toast(r.message); S.data = {}; await Promise.all([refreshFields(), refreshState()]); }
+      catch (e) { msg.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
+    } }, "Save"),
+  ]);
+}
+
+/* ---------------- visual formatting ---------------- */
+
+function formatSection(v) {
+  const title = el("input", { type: "text", value: v.title || "", placeholder: "Title" });
+  const size = el("input", { type: "number", min: 8, max: 40, value: 14, style: "width:60px" });
+  const titleColor = el("input", { type: "color", value: "#252423" });
+  const bg = el("input", { type: "color", value: "#ffffff" });
+  const labels = el("select", {}, [["", "Data labels: keep"], ["on", "Data labels: on"], ["off", "Data labels: off"]].map(([v_, l]) => el("option", { value: v_ }, l)));
+  const legend = el("select", {}, [["", "Legend: keep"], ["top", "Legend: top"], ["right", "Legend: right"], ["off", "Legend: off"]].map(([v_, l]) => el("option", { value: v_ }, l)));
+  const apply = async () => {
+    const f = { title: { text: title.value, show: !!title.value, fontSize: Number(size.value), fontColor: titleColor.value }, background: { color: bg.value } };
+    if (labels.value) f.dataLabels = { show: labels.value === "on" };
+    if (legend.value) f.legend = legend.value === "off" ? { show: false } : { show: true, position: legend.value };
+    try { const r = await api("/api/visual/format", { alias: S.alias, page: S.page, index: v.index, format: f }); toast(r.message.split("\n")[0]); await refreshState(); }
+    catch (e) { toast(e.message, 6000); }
+  };
+  return el("details", { class: "fmt" }, el("summary", {}, "Format"),
+    el("label", { class: "field-label" }, "Title", title),
+    el("div", { class: "row" }, el("span", { class: "muted" }, "Size"), size, el("span", { class: "muted" }, "Colour"), titleColor),
+    el("div", { class: "row" }, el("span", { class: "muted" }, "Background"), bg),
+    el("div", { class: "row" }, labels), el("div", { class: "row" }, legend),
+    el("div", { class: "row" }, el("button", { class: "primary", onclick: apply }, "Apply format")));
+}
+
+function startPainter(source) {
+  S.painter = source;
+  setBanner("Format painter: click the visuals to format, then press Esc.");
+  document.body.classList.add("painting");
+}
+
+async function paintOnto(target) {
+  if (target === S.painter) return;
+  try { const r = await api("/api/visual/copy-format", { alias: S.alias, page: S.page, source: S.painter, targets: [target] }); toast(r.message); await refreshState(); }
+  catch (e) { toast(e.message, 6000); }
+}
+
+function stopPainter() {
+  S.painter = null;
+  setBanner("");
+  document.body.classList.remove("painting");
+}
+
+$("#btn-model").addEventListener("click", () => openModel());
