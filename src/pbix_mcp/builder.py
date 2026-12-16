@@ -766,6 +766,9 @@ class PBIXBuilder:
         self._source_db_xml: bytes | None = None
         # Source model's metadata.sqlitedb, so a rebuild keeps its schema era.
         self._source_metadata: bytes | None = None
+        # Lowest object ID to allocate. Set above another model's MAXID to
+        # build objects that can be transplanted into that model unchanged.
+        self._id_floor: int = 0
         # Source model's 0.CryptKey.bin — the only key that can decrypt the
         # sensitive values its metadata already carries.
         self._source_cryptkey: bytes | None = None
@@ -1838,6 +1841,7 @@ class PBIXBuilder:
             compression_class_a=0xABA5A,
             compression_class_b=0xABA5B,
             warn_sink=self.build_warnings,
+            id_floor=self._id_floor,
         )
 
         # 3-4. Build ABF binary container from scratch
@@ -2538,6 +2542,7 @@ def _modify_metadata_and_encode(
     compression_class_a: int = 0xABA5A,
     compression_class_b: int = 0xABA5B,
     warn_sink: list | None = None,
+    id_floor: int = 0,
 ) -> tuple[bytes, dict[str, bytes]]:
     """Populate metadata SQLite with tables/measures/relationships and encode VertiPaq data.
 
@@ -2589,7 +2594,7 @@ def _modify_metadata_and_encode(
         # it creates new objects (LinguisticMetadata, Annotations, etc.)
         # using IDs from that counter. Without a gap, our new object IDs
         # collide with PBI's auto-created objects.
-        max_id = _get_max_id_across_tables(conn)
+        max_id = max(_get_max_id_across_tables(conn), id_floor - 1000)
         alloc = _IDAllocator(max_id + 1000)
 
         # Track table name -> table ID and column name -> column ID

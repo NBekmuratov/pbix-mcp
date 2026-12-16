@@ -1,0 +1,146 @@
+"""Append new files to an ABF without touching the existing ones.
+
+An Analysis Services backup (the decompressed ``DataModel``) is laid out as::
+
+    [signature + BackupLogHeader page][data files ...][BackupLog][VirtualDirectory][padding]
+
+The data files are contiguous and the two indexes come after them, so new
+files can be written after the last data file: every existing data byte keeps
+its offset, and only the BackupLog, the VirtualDirectory and three header
+fields change. Both indexes are edited as text in their own encoding (Power BI
+Desktop writes the VirtualDirectory in UTF-8 and the BackupLog in UTF-16-LE
+with a BOM), never re-serialized, so everything else in them stays
+byte-identical.
+
+This is what lets one table, column or relationship be added to a large model
+without decoding and re-encoding all of its data.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+import uuid
+from xml.sax.saxutils import escape
+
+_SIG = 72
+_PAGE = 0x1000
+
+
+def _filetime_now() -> int:
+    """Windows FILETIME (100 ns since 1601-01-01), as the indexes record times."""
+    return int((time.time() + 11644473600) * 10_000_000)
+
+
+def _decode(raw: bytes) -> tuple[str, str, bool]:
+    """(text, encoding, has_bom) for an index region."""
+    if raw[:2] == b"\xff\xfe":
+        return raw[2:].decode("utf-16-le"), "utf-16-le", True
+    if raw[1:2] == b"\x00":
+        return raw.decode("utf-16-le"), "utf-16-le", False
+    return raw.decode("utf-8"), "utf-8", False
+
+
+def _encode(text: str, encoding: str, bom: bool) -> bytes:
+    data = text.encode(encoding)
+    return (b"\xff\xfe" + data) if bom else data
+
+
+def _set(entry: str, tag: str, value) -> str:
+    text = f"<{tag}>{value}</{tag}>"
+    new, n = re.subn(rf"<{tag}>[^<]*</{tag}>", lambda _m: text, entry, count=1)
+    if not n:
+        raise ValueError(f"<{tag}> missing from index entry")
+    return new
+
+
+def _pad(buf: bytearray) -> None:
+    if len(buf) % _PAGE:
+        buf.extend(b"\x00" * (_PAGE - len(buf) % _PAGE))
+
+
+def append_files_to_abf(abf: bytes, files: list[tuple[str, bytes]]) -> bytes:
+    """Return ``abf`` with ``files`` (``(relative path, content)``) added.
+
+    Relative paths are the database-folder-relative paths the BackupLog uses,
+    e.g. ``"Sales (1234).tbl\\1240.prt\\0.Sales (1234).Amount (1236).0.idf"``.
+    """
+    if not files:
+        return abf
+    header = abf[_SIG:_PAGE].decode("utf-16-le", errors="replace").rstrip("\x00")
+    vdir_off = int(re.search(r"<m_cbOffsetHeader>(\d+)</m_cbOffsetHeader>", header).group(1))
+    vdir_size = int(re.search(r"<DataSize>(\d+)</DataSize>", header).group(1))
+    vdir_text, vdir_enc, vdir_bom = _decode(abf[vdir_off:vdir_off + vdir_size])
+    entries = re.findall(r"<BackupFile>.*?</BackupFile>", vdir_text, flags=re.S)
+    log_entry = entries[-1]  # the BackupLog is the last VirtualDirectory entry
+    blog_off = int(re.search(r"<m_cbOffsetHeader>(\d+)</m_cbOffsetHeader>", log_entry).group(1))
+    blog_size = int(re.search(r"<Size>(\d+)</Size>", log_entry).group(1))
+    data_end = max(int(re.search(r"<m_cbOffsetHeader>(\d+)</m_cbOffsetHeader>", e).group(1))
+                   + int(re.search(r"<Size>(\d+)</Size>", e).group(1)) for e in entries[:-1])
+    if not data_end <= blog_off < vdir_off:
+        raise ValueError("Unexpected ABF layout: the indexes do not follow the data files.")
+
+    blog_text, blog_enc, blog_bom = _decode(abf[blog_off:blog_off + blog_size])
+    groups = list(re.finditer(r"<FileGroup>.*?</FileGroup>", blog_text, flags=re.S))
+    target = max(groups, key=lambda m: m.group(0).count("<BackupFile>"))
+    group = target.group(0)
+    persist = re.search(r"<PersistLocationPath>([^<]*)</PersistLocationPath>", group).group(1)
+    blog_tmpl = re.search(r"<BackupFile>.*?</BackupFile>", group, flags=re.S).group(0)
+    vdir_tmpl = entries[0]
+
+    now = _filetime_now()
+    buf = bytearray(abf[:data_end])
+    new_log, new_vdir = [], []
+    taken = set(re.findall(r"<Path>([0-9A-F]{20})</Path>", vdir_text))
+    for rel, content in files:
+        storage = uuid.uuid4().hex[:20].upper()
+        while storage in taken:
+            storage = uuid.uuid4().hex[:20].upper()
+        taken.add(storage)
+        offset = len(buf)
+        buf.extend(content)
+        entry = _set(blog_tmpl, "Path", escape(persist + "\\" + rel))
+        entry = _set(entry, "StoragePath", storage)
+        entry = _set(entry, "Size", len(content))
+        if "<LastWriteTime>" in entry:
+            entry = _set(entry, "LastWriteTime", now)
+        new_log.append(entry)
+        ventry = _set(vdir_tmpl, "Path", storage)
+        ventry = _set(ventry, "Size", len(content))
+        ventry = _set(ventry, "m_cbOffsetHeader", offset)
+        ventry = _set(ventry, "Delete", "false")
+        for tag in ("CreatedTimestamp", "Access", "LastWriteTime"):
+            if f"<{tag}>" in ventry:
+                ventry = _set(ventry, tag, now)
+        new_vdir.append(ventry)
+
+    # BackupLog: new entries at the end of the main file group's FileList.
+    close = group.rfind("</FileList>")
+    new_group = group[:close] + "".join(new_log) + group[close:]
+    blog_text = blog_text[:target.start()] + new_group + blog_text[target.end():]
+    new_blog_off = len(buf)
+    blog_bytes = _encode(blog_text, blog_enc, blog_bom)
+    buf.extend(blog_bytes)
+    if vdir_off % _PAGE == 0:
+        _pad(buf)
+
+    # VirtualDirectory: new entries before the BackupLog's, which must stay last.
+    log_new = _set(_set(log_entry, "m_cbOffsetHeader", new_blog_off), "Size", len(blog_bytes))
+    head = vdir_text[:vdir_text.rfind(log_entry)]
+    tail = vdir_text[vdir_text.rfind(log_entry) + len(log_entry):]
+    vdir_text = head + "".join(new_vdir) + log_new + tail
+    new_vdir_off = len(buf)
+    vdir_bytes = _encode(vdir_text, vdir_enc, vdir_bom)
+    buf.extend(vdir_bytes)
+    if len(abf) % _PAGE == 0:
+        _pad(buf)
+
+    # Header page: where the VirtualDirectory is, its size, and the entry count.
+    files_count = int(re.search(r"<Files>(\d+)</Files>", header).group(1)) + len(files)
+    header = _set(_set(_set(header, "m_cbOffsetHeader", new_vdir_off), "DataSize", len(vdir_bytes)),
+                  "Files", files_count)
+    hdr_bytes = header.encode("utf-16-le")
+    if len(hdr_bytes) > _PAGE - _SIG:
+        raise ValueError("BackupLogHeader no longer fits its page.")
+    buf[_SIG:_PAGE] = hdr_bytes + b"\x00" * (_PAGE - _SIG - len(hdr_bytes))
+    return bytes(buf)

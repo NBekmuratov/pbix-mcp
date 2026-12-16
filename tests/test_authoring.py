@@ -244,7 +244,8 @@ class TestServer:
         names = {t.name for t in asyncio.run(app.list_tools())}
         assert names == set(a.PASSTHROUGH_TOOLS) | set(a.EVAL_TOOLS) | {
             "pbix_list_files", "pbix_open", "pbix_save", "pbix_list_fields", "pbix_validate_dax",
-            "pbix_add_measure", "pbix_update_measure", "pbix_add_chart"}
+            "pbix_add_measure", "pbix_update_measure", "pbix_add_chart", "pbix_add_calculated_table",
+            "pbix_add_calculated_column", "pbix_add_relationship"}
         assert "pbix_get_password" not in names
         save = next(t for t in asyncio.run(app.list_tools()) if t.name == "pbix_save")
         assert "strip_sensitivity_label" not in save.inputSchema["properties"]

@@ -804,6 +804,96 @@ def pbix_add_chart(alias: str, page_index: int, chart: str,
     return json.dumps(result, ensure_ascii=False)
 
 
+def _model_edit(fn, *args) -> str:
+    from pbix_mcp import incremental as inc
+
+    try:
+        result = fn(*args)
+        return ToolResponse.ok(result.pop("message"), data=result).to_text()
+    except inc.IncrementalError as exc:
+        return _error(str(exc), "MODEL_EDIT_REFUSED")
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), "MODEL_EDIT_FAILED")
+
+
+def pbix_add_calculated_table(alias: str, name: str, expression: str) -> str:
+    """Add a calculated table from a DAX table expression, computed in place.
+
+    Works on large models: only the tables the expression references are read.
+    Example: name="Sales by Region", expression=
+    'SUMMARIZECOLUMNS(dimBranches[Region], "Amount", SUM(fact[amount]))'.
+
+    Args:
+        alias: The alias of the open file
+        name: New table name
+        expression: DAX table expression
+    """
+    from pbix_mcp import incremental as inc
+
+    try:
+        fields = model_fields(_server()._ensure_open(alias))
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), "FILE_NOT_OPEN")
+    errors, _ = validate_dax(expression, fields)
+    if errors:
+        return _error("Table not added. DAX check failed:\n- " + "\n- ".join(errors), "DAX_INVALID")
+    return _model_edit(inc.add_calculated_table, alias, name, expression)
+
+
+def pbix_add_calculated_column(alias: str, table: str, name: str, expression: str) -> str:
+    """Add a calculated column to a table, computed in place, row by row.
+
+    Refer to the table's own columns as Table[Column]; use RELATED(Other[Col])
+    over a relationship. Tables over 1,048,576 rows are refused (add those in
+    Power BI Desktop).
+
+    Args:
+        alias: The alias of the open file
+        table: Table to add the column to
+        name: New column name
+        expression: DAX expression evaluated for each row, e.g. "Sales[Qty] * Sales[Price]"
+    """
+    from pbix_mcp import incremental as inc
+
+    try:
+        fields = model_fields(_server()._ensure_open(alias))
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), "FILE_NOT_OPEN")
+    if table.lower() not in fields.tables:
+        return _error(f"Unknown table '{table}'. Call pbix_list_fields to see the tables.", "NOT_FOUND")
+    errors, _ = validate_dax(expression, fields)
+    if errors:
+        return _error("Column not added. DAX check failed:\n- " + "\n- ".join(errors), "DAX_INVALID")
+    return _model_edit(inc.add_calculated_column, alias, fields.tables[table.lower()], name, expression)
+
+
+def pbix_add_relationship(alias: str, from_column: str, to_column: str, both_directions: bool = False) -> str:
+    """Relate a many-side column to a one-side (unique) column, computed in place.
+
+    Example: from_column="factMoneyTransfers[sender_branch_code]",
+    to_column="dimBranches[Branch code]". The relationship is created inactive
+    when an active path already connects the two tables (use USERELATIONSHIP).
+
+    Args:
+        alias: The alias of the open file
+        from_column: Many side, as Table[Column]
+        to_column: One side, as Table[Column]; its values must be unique
+        both_directions: Cross-filter in both directions (default single)
+    """
+    from pbix_mcp import incremental as inc
+
+    try:
+        fields = model_fields(_server()._ensure_open(alias))
+        f, t = resolve_field(from_column, fields), resolve_field(to_column, fields)
+    except ValueError as exc:
+        return _error(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), "FILE_NOT_OPEN")
+    if f.kind != "column" or t.kind != "column":
+        return _error("Both ends of a relationship must be columns.")
+    return _model_edit(inc.add_relationship, alias, f.table, f.name, t.table, t.name, both_directions)
+
+
 # ---------------------------------------------------------------------------
 # Curated server
 # ---------------------------------------------------------------------------
@@ -887,13 +977,15 @@ PASSTHROUGH_TOOLS = (
     "pbix_format_visual", "pbix_datamodel_remove_measure",
 )
 EVAL_TOOLS = ("pbix_evaluate_dax",)
-AUTHORING_TOOLS = (pbix_list_fields, pbix_validate_dax, pbix_add_measure, pbix_update_measure, pbix_add_chart)
+AUTHORING_TOOLS = (pbix_list_fields, pbix_validate_dax, pbix_add_measure, pbix_update_measure, pbix_add_chart,
+                   pbix_add_calculated_table, pbix_add_calculated_column, pbix_add_relationship)
 
 INSTRUCTIONS = """\
 Edits Power BI .pbix files in one workspace folder. Workflow:
 1. pbix_list_files, then pbix_open.
 2. pbix_list_fields to learn table, column and measure names.
-3. pbix_add_measure (DAX is checked before anything is written).
+3. pbix_add_measure (DAX is checked before anything is written); pbix_add_calculated_column,
+   pbix_add_calculated_table and pbix_add_relationship for modeling (data is loaded in Power BI Desktop).
 4. pbix_get_pages, then pbix_add_chart (or pbix_add_page first).
 5. pbix_save under a NEW file name; a person reviews it in Power BI Desktop.
 Columns are Table[Column] ('Table name'[Column] with spaces); measures are [Measure].

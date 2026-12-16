@@ -9312,61 +9312,70 @@ def _apply_calculated_table_metadata(
     real type left in InferredDataType, SystemFlags=2, IsAvailableInMDX=1.
     """
     def _do_apply(conn: sqlite3.Connection):
-        conn.row_factory = sqlite3.Row
-        c = conn.cursor()
         for spec in specs:
-            tname = spec["table"]
-            trow = c.execute(
-                "SELECT ID FROM [Table] WHERE Name = ? AND ModelID = 1",
-                (tname,)).fetchone()
-            if not trow:
-                raise ValueError(f"Calculated table '{tname}' not found")
-            tid = trow["ID"]
-            c.execute("UPDATE [Table] SET SystemFlags = 2 WHERE ID = ?", (tid,))
-            c.execute(
-                "UPDATE [Partition] SET Type = 2, SystemFlags = 2, "
-                "QueryDefinition = ? WHERE TableID = ?",
-                (spec["expression"], tid))
-            # Columns this table owns as CALCULATED columns are not the
-            # partition's own data columns and must survive untouched for
-            # _apply_calculated_column_metadata to find them: it looks a column
-            # up by ExplicitName, and rewriting every column to Type=4 with
-            # ExplicitName NULL both destroyed the calc columns and made that
-            # lookup miss. Power BI's auto date/time tables are exactly this
-            # shape — a Date column from the partition expression plus six
-            # calculated columns — and used to be refused outright because of it.
-            skip = {n for n in (spec.get("calc_columns") or ())}
-            # Data columns -> calc-table columns. RowNumber (Type=3) only gets
-            # the system flag, exactly as Desktop leaves it.
-            for crow in c.execute(
-                "SELECT ID, ExplicitName, Type FROM [Column] WHERE TableID = ? "
-                "ORDER BY ID", (tid,)).fetchall():
-                if crow["Type"] == 3:
-                    c.execute("UPDATE [Column] SET SystemFlags = 2 WHERE ID = ?",
-                              (crow["ID"],))
-                    continue
-                if crow["ExplicitName"] in skip:
-                    # Only the flags Desktop puts on every object of a calc
-                    # table; the calc-column stamp follows and owns the rest.
-                    c.execute(
-                        "UPDATE [Column] SET SystemFlags = 2, "
-                        "IsAvailableInMDX = 1 WHERE ID = ?", (crow["ID"],))
-                    continue
-                name = crow["ExplicitName"]
-                # Keep the model's own SourceColumn when it has one: a calc
-                # table copied from another table qualifies its columns
-                # ('DateAutoTemplate[Year]'), and a bare '[Year]' does not
-                # resolve. Fall back to the bare form only for a table we are
-                # authoring from scratch, which has no source to qualify.
-                src = (spec.get("source_columns") or {}).get(name) or f"[{name}]"
-                c.execute(
-                    "UPDATE [Column] SET Type = 4, ExplicitName = NULL, "
-                    "InferredName = ?, SourceColumn = ?, ExplicitDataType = 1, "
-                    "SystemFlags = 2, IsAvailableInMDX = 1 WHERE ID = ?",
-                    (name, src, crow["ID"]))
+            flip_to_calculated_table(conn, spec)
         conn.commit()
-
     return _modify_metadata_only(dm_path, _do_apply)
+
+
+def flip_to_calculated_table(conn: sqlite3.Connection, spec: dict) -> None:
+    """Turn one builder-materialized table into a calculated table (metadata only).
+
+    Spec and verification as in _apply_calculated_table_metadata; shared with
+    the incremental path, which flips a freshly built table before
+    transplanting it.
+    """
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+    tname = spec["table"]
+    trow = c.execute(
+        "SELECT ID FROM [Table] WHERE Name = ? AND ModelID = 1",
+        (tname,)).fetchone()
+    if not trow:
+        raise ValueError(f"Calculated table '{tname}' not found")
+    tid = trow["ID"]
+    c.execute("UPDATE [Table] SET SystemFlags = 2 WHERE ID = ?", (tid,))
+    c.execute(
+        "UPDATE [Partition] SET Type = 2, SystemFlags = 2, "
+        "QueryDefinition = ? WHERE TableID = ?",
+        (spec["expression"], tid))
+    # Columns this table owns as CALCULATED columns are not the
+    # partition's own data columns and must survive untouched for
+    # _apply_calculated_column_metadata to find them: it looks a column
+    # up by ExplicitName, and rewriting every column to Type=4 with
+    # ExplicitName NULL both destroyed the calc columns and made that
+    # lookup miss. Power BI's auto date/time tables are exactly this
+    # shape — a Date column from the partition expression plus six
+    # calculated columns — and used to be refused outright because of it.
+    skip = {n for n in (spec.get("calc_columns") or ())}
+    # Data columns -> calc-table columns. RowNumber (Type=3) only gets
+    # the system flag, exactly as Desktop leaves it.
+    for crow in c.execute(
+        "SELECT ID, ExplicitName, Type FROM [Column] WHERE TableID = ? "
+        "ORDER BY ID", (tid,)).fetchall():
+        if crow["Type"] == 3:
+            c.execute("UPDATE [Column] SET SystemFlags = 2 WHERE ID = ?",
+                      (crow["ID"],))
+            continue
+        if crow["ExplicitName"] in skip:
+            # Only the flags Desktop puts on every object of a calc
+            # table; the calc-column stamp follows and owns the rest.
+            c.execute(
+                "UPDATE [Column] SET SystemFlags = 2, "
+                "IsAvailableInMDX = 1 WHERE ID = ?", (crow["ID"],))
+            continue
+        name = crow["ExplicitName"]
+        # Keep the model's own SourceColumn when it has one: a calc
+        # table copied from another table qualifies its columns
+        # ('DateAutoTemplate[Year]'), and a bare '[Year]' does not
+        # resolve. Fall back to the bare form only for a table we are
+        # authoring from scratch, which has no source to qualify.
+        src = (spec.get("source_columns") or {}).get(name) or f"[{name}]"
+        c.execute(
+            "UPDATE [Column] SET Type = 4, ExplicitName = NULL, "
+            "InferredName = ?, SourceColumn = ?, ExplicitDataType = 1, "
+            "SystemFlags = 2, IsAvailableInMDX = 1 WHERE ID = ?",
+            (name, src, crow["ID"]))
 
 
 # AMO ObjectType, as used by [Annotation].ObjectType and friends. Derived
