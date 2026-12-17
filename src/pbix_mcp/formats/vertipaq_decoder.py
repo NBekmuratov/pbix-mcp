@@ -852,7 +852,7 @@ def read_table_from_abf(
     #   {TableName}.tbl\{PartNum}.prt\column.{ColName}.dict
 
     # Read each column's data
-    col_data = []  # list of (col_name, data_type, values_list)
+    col_data: list[tuple[str, str, "list | None"]] = []  # (col_name, data_type, values or None)
     # with_storage: each IDF column's runs, encoding and Magnitude, and the
     # segments' record counts (issue #243)
     col_layout: dict = {}
