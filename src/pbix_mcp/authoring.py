@@ -1096,6 +1096,68 @@ PASSTHROUGH_TOOLS = (
     "pbix_format_visual", "pbix_datamodel_remove_measure",
 )
 EVAL_TOOLS = ("pbix_evaluate_dax",)  # passed through unchanged from the full server
+
+# The extended set (the default, --tools extended): more of the full server's
+# tools, chosen so a client can still only touch the open reports. Every tool
+# below takes an alias, never a file-system path; none reads secrets, changes
+# security, writes raw SQL / layout JSON, or rebuilds the whole model.
+EXTENDED_READ_TOOLS = (
+    # report
+    "pbix_get_visual_detail", "pbix_get_visual_positions", "pbix_get_bookmarks", "pbix_get_filters",
+    "pbix_get_default_filters", "pbix_get_theme", "pbix_extract_colors", "pbix_get_settings",
+    "pbix_get_layout_raw", "pbix_list_resources", "pbix_report_format",
+    # model (definitions, not data)
+    "pbix_get_model_schema", "pbix_get_model_measures", "pbix_get_model_columns", "pbix_get_model_relationships",
+    "pbix_get_hierarchies", "pbix_get_sort_by_columns", "pbix_get_partitions", "pbix_get_model_power_query",
+    "pbix_get_m_code", "pbix_list_data_sources", "pbix_get_rls_roles", "pbix_get_perspectives", "pbix_get_cultures",
+    "pbix_get_incremental_refresh", "pbix_datamodel_query_metadata", "pbix_datamodel_list_abf_files",
+    # aggregates and diagnostics
+    "pbix_evaluate_dax_grouped", "pbix_evaluate_dax_per_dimension", "pbix_evaluate_dax_batch",
+    "pbix_doctor", "pbix_performance", "pbix_get_metadata", "pbix_diff",
+)
+EXTENDED_WRITE_TOOLS = (
+    # pages
+    "pbix_rename_page", "pbix_reorder_pages", "pbix_duplicate_page", "pbix_remove_page",
+    "pbix_set_page_visibility", "pbix_format_page",
+    # visuals
+    "pbix_add_visual", "pbix_duplicate_visual", "pbix_set_visual_sort", "pbix_set_visual_property",
+    "pbix_bind_field_parameter", "pbix_reference_public_visual",
+    # report
+    "pbix_add_bookmark", "pbix_remove_bookmark", "pbix_set_filters", "pbix_set_theme", "pbix_recolor",
+    "pbix_set_settings", "pbix_svg_measure",
+    # model metadata, edited in place
+    "pbix_datamodel_modify_measure", "pbix_datamodel_set_measure_category", "pbix_datamodel_modify_column",
+    "pbix_set_sort_by_column",
+)
+# Row-level data: only with --allow-row-data. Rows would land in the client's chat history.
+ROW_DATA_TOOLS = ("pbix_get_table_data", "pbix_query_table", "pbix_find_value", "pbix_table_stats",
+                  "pbix_data_diff", "pbix_evaluate_rls")
+# Left out of every set, and why (kept here so the choice is reviewed, not forgotten):
+EXCLUDED_TOOLS = {
+    "file-system paths": ("pbix_create", "pbix_open_pbip", "pbix_export_pbip", "pbix_export_tmdl", "pbix_import_tmdl",
+                          "pbix_export_table_csv", "pbix_export_all_tables_csv", "pbix_document", "pbix_add_image",
+                          "pbix_set_image", "pbix_register_resource", "pbix_add_custom_visual", "pbix_add_html_visual",
+                          "pbix_append_table_rows", "pbix_datamodel_extract_file", "pbix_datamodel_replace_file",
+                          "pbix_datamodel_recompress", "pbix_datamodel_decompress"),
+    "secrets or security": ("pbix_get_password", "pbix_set_rls_role"),
+    "raw escape hatches": ("pbix_datamodel_modify_metadata", "pbix_set_layout_raw", "pbix_update_visual_json"),
+    "full model rebuild (minutes and many GB on large models)": (
+        "pbix_datamodel_add_calculation_group", "pbix_datamodel_add_field_parameter",
+        "pbix_datamodel_modify_relationship", "pbix_datamodel_remove_relationship",
+        "pbix_datamodel_remove_calculated_column", "pbix_datamodel_remove_table", "pbix_set_table_data",
+        "pbix_update_table_rows", "pbix_replace_value", "pbix_evaluate_calculated_columns",
+        "pbix_datamodel_add_relationship", "pbix_datamodel_add_calculated_column",
+        "pbix_datamodel_add_calculated_table"),
+    "data loading and refresh (done in Power BI Desktop)": (
+        "pbix_set_m_code", "pbix_set_partition_m", "pbix_update_data_source", "pbix_add_partition",
+        "pbix_remove_partition", "pbix_set_incremental_refresh"),
+    "covered by a curated tool": ("pbix_datamodel_add_measure", "pbix_open", "pbix_save"),
+    "not used on Report Server, or Desktop-computed storage": (
+        "pbix_get_linguistic_schema", "pbix_set_linguistic_schema", "pbix_add_culture", "pbix_remove_culture",
+        "pbix_add_translations", "pbix_set_model_culture", "pbix_add_perspective", "pbix_remove_perspective",
+        "pbix_add_hierarchy", "pbix_remove_hierarchy", "pbix_get_html_visual", "pbix_set_html_visual",
+        "pbix_html_template", "pbix_remove_custom_visual", "pbix_clear_dax_cache"),
+}
 AUTHORING_TOOLS = (pbix_list_fields, pbix_validate_dax, pbix_add_measure, pbix_update_measure, pbix_add_chart,
                    pbix_add_calculated_table, pbix_add_calculated_column, pbix_add_relationship)
 
@@ -1117,7 +1179,7 @@ Columns are Table[Column] ('Table name'[Column] with spaces); measures are [Meas
 EDIT_LOCK = threading.RLock()
 ENGINE_LOCK = threading.RLock()
 
-DESTRUCTIVE = {"pbix_remove_visual", "pbix_datamodel_remove_measure"}
+DESTRUCTIVE = {"pbix_remove_visual", "pbix_datamodel_remove_measure", "pbix_remove_page", "pbix_remove_bookmark"}
 
 
 def _threaded(fn: Callable[..., str]) -> Callable[..., Any]:
@@ -1138,8 +1200,9 @@ def _threaded(fn: Callable[..., str]) -> Callable[..., Any]:
     return run
 
 
-def build_authoring_server(workspace: str, include_eval: bool = True, **settings: Any):
-    """Create a FastMCP server exposing only the curated authoring tools."""
+def build_authoring_server(workspace: str, include_eval: bool = True, tools: str = "extended",
+                           allow_row_data: bool = False, **settings: Any):
+    """Create a FastMCP server with the curated tools, plus the extended set unless tools="curated"."""
     from mcp.server.fastmcp import FastMCP
     from mcp.types import ToolAnnotations
 
@@ -1151,7 +1214,12 @@ def build_authoring_server(workspace: str, include_eval: bool = True, **settings
         return ToolAnnotations(readOnlyHint=read_only, destructiveHint=name in DESTRUCTIVE or name == "pbix_save",
                                idempotentHint=read_only, openWorldHint=False)
 
-    for name in PASSTHROUGH_TOOLS + (EVAL_TOOLS if include_eval else ()):
+    names = PASSTHROUGH_TOOLS + (EVAL_TOOLS if include_eval else ())
+    if tools == "extended":
+        names += EXTENDED_READ_TOOLS + EXTENDED_WRITE_TOOLS
+    if allow_row_data:
+        names += ROW_DATA_TOOLS
+    for name in names:
         tool = registered[name]
         ann = tool.annotations
         if name in DESTRUCTIVE:

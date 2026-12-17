@@ -240,7 +240,7 @@ class TestWorkspace:
 
 class TestServer:
     def test_curated_tool_set(self, tmp_path):
-        app = a.build_authoring_server(str(tmp_path))
+        app = a.build_authoring_server(str(tmp_path), tools="curated")
         names = {t.name for t in asyncio.run(app.list_tools())}
         assert names == set(a.PASSTHROUGH_TOOLS) | set(a.EVAL_TOOLS) | {
             "pbix_list_files", "pbix_open", "pbix_save", "pbix_list_fields", "pbix_validate_dax",
@@ -396,3 +396,54 @@ def test_evaluate_by_groups_and_filters(tmp_path):
         assert not bad["success"]
     finally:
         server.pbix_close("ev", force=True)
+
+
+def test_extended_tool_set_stays_inside_the_open_reports(tmp_path):
+    """Every upstream tool is classified; none in the served sets takes a file-system path."""
+    from pbix_mcp import server
+
+    upstream = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+    classified = (set(a.PASSTHROUGH_TOOLS) | set(a.EVAL_TOOLS) | set(a.EXTENDED_READ_TOOLS)
+                  | set(a.EXTENDED_WRITE_TOOLS) | set(a.ROW_DATA_TOOLS)
+                  | {t for group in a.EXCLUDED_TOOLS.values() for t in group}
+                  | {f.__name__ for f in a.AUTHORING_TOOLS} | {"pbix_list_files", "pbix_open", "pbix_save"})
+    assert set(upstream) - classified == set(), "classify new upstream tools"
+    served = {t.name: t for t in asyncio.run(a.build_authoring_server(str(tmp_path), allow_row_data=True).list_tools())}
+    path_words = {"path", "file", "filename", "dir", "directory", "folder", "url"}
+    for name, tool in served.items():
+        if name in ("pbix_open", "pbix_save"):  # the workspace-confined versions
+            continue
+        props = tool.inputSchema.get("properties", {})
+        # whole words of the parameter name ("sort_direction" is not a path); property_path is a
+        # path inside the visual's JSON and set_theme's filename is confined to the report folder
+        risky = [p for p in props if set(p.lower().split("_")) & path_words and p not in ("property_path", "filename")]
+        assert not risky, f"{name} takes {risky}"
+    for group in ("secrets or security", "raw escape hatches", "file-system paths"):
+        assert not set(a.EXCLUDED_TOOLS[group]) & set(served)
+    curated = {t.name for t in asyncio.run(a.build_authoring_server(str(tmp_path), tools="curated").list_tools())}
+    assert len(curated) == 23 and not set(a.ROW_DATA_TOOLS) & curated
+    default = {t.name for t in asyncio.run(a.build_authoring_server(str(tmp_path)).list_tools())}
+    assert not set(a.ROW_DATA_TOOLS) & default  # rows only with allow_row_data
+    assert {"pbix_rename_page", "pbix_set_sort_by_column", "pbix_get_bookmarks"} <= default
+    assert served["pbix_remove_page"].annotations.destructiveHint
+
+
+def test_metadata_query_is_really_read_only(tmp_path):
+    """ATTACH and VACUUM INTO wrote files anywhere on disk through this tool."""
+    from pbix_mcp import server
+    from pbix_mcp.builder import PBIXBuilder
+
+    b = PBIXBuilder("Q")
+    b.add_table("T", [{"name": "A", "data_type": "Int64"}], rows=[{"A": 1}])
+    b.save(str(tmp_path / "q.pbix"))
+    server.pbix_open(str(tmp_path / "q.pbix"), "q")
+    try:
+        ok = json.loads(server.pbix_datamodel_query_metadata("q", "SELECT Name FROM [Table]"))
+        assert ok["success"]
+        for sql in (f"ATTACH DATABASE '{tmp_path / 'x.db'}' AS x", f"VACUUM INTO '{tmp_path / 'copy.db'}'",
+                    "DELETE FROM [Table]", "PRAGMA writable_schema = 1"):
+            out = json.loads(server.pbix_datamodel_query_metadata("q", sql))
+            assert not out["success"], sql
+        assert not (tmp_path / "x.db").exists() and not (tmp_path / "copy.db").exists()
+    finally:
+        server.pbix_close("q", force=True)

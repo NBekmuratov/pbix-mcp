@@ -83,6 +83,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=8765, help="HTTP port (default 8765).")
     parser.add_argument("--allowed-host", action="append", default=[],
                         help="Extra Host header to accept, e.g. host.docker.internal:8765 (repeatable).")
+    parser.add_argument("--tools", choices=["extended", "curated"], default="extended",
+                        help="extended (default): the curated tools plus page, bookmark, filter, theme, "
+                             "sort and model-metadata tools; curated: the smaller set for small models.")
+    parser.add_argument("--allow-row-data", action="store_true",
+                        help="Also expose tools that return table rows (they end up in the client's chat history).")
     parser.add_argument("--no-eval", action="store_true",
                         help="Leave out pbix_evaluate_dax (slow to warm up on large models).")
     parser.add_argument("--no-ui", action="store_true",
@@ -104,7 +109,8 @@ def main(argv: list[str] | None = None) -> None:
     from pbix_mcp.authoring import build_authoring_server
 
     if args.transport == "stdio":
-        build_authoring_server(workspace, include_eval=not args.no_eval).run()
+        build_authoring_server(workspace, include_eval=not args.no_eval, tools=args.tools,
+                               allow_row_data=args.allow_row_data).run()
         return
 
     token = os.environ.get(TOKEN_ENV, "")
@@ -119,7 +125,8 @@ def main(argv: list[str] | None = None) -> None:
         allowed.append(f"{args.host}:{args.port}")
     security = TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=allowed,
                                          allowed_origins=[f"http://{h}" for h in allowed])
-    server = build_authoring_server(workspace, include_eval=not args.no_eval, host=args.host,
+    server = build_authoring_server(workspace, include_eval=not args.no_eval, tools=args.tools,
+                                    allow_row_data=args.allow_row_data, host=args.host,
                                     port=args.port, transport_security=security)
     app = server.streamable_http_app()
     if not args.no_ui:

@@ -11267,6 +11267,15 @@ def _modify_metadata_sqlite(
     return dm_bytes, new_dm, None
 
 
+
+_READ_ONLY_SQL = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE}
+
+
+def _read_only_sql(action: int, *_args) -> int:
+    """sqlite3 authorizer: allow reading only (no ATTACH, VACUUM INTO, PRAGMA or writes)."""
+    return sqlite3.SQLITE_OK if action in _READ_ONLY_SQL else sqlite3.SQLITE_DENY
+
+
 @mcp.tool(annotations=_reads("Query the model metadata"))
 def pbix_datamodel_query_metadata(alias: str, sql_query: str) -> str:
     """Run a read-only SQL query on the DataModel's metadata SQLite.
@@ -11307,6 +11316,9 @@ def pbix_datamodel_query_metadata(alias: str, sql_query: str) -> str:
         try:
             conn = sqlite3.connect(tmp)
             conn.row_factory = sqlite3.Row
+            # Read-only for real: the temp copy kept edits from sticking, but
+            # ATTACH DATABASE and VACUUM INTO write files anywhere on disk.
+            conn.set_authorizer(_read_only_sql)
             cursor = conn.execute(sql_query)
             rows = cursor.fetchall()
             columns = [d[0] for d in cursor.description] if cursor.description else []

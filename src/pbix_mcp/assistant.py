@@ -34,6 +34,12 @@ ASSISTANT_TOOLS = (
     "pbix_add_calculated_column", "pbix_add_calculated_table", "pbix_add_relationship",
     "pbix_get_pages", "pbix_get_page_visuals", "pbix_add_page", "pbix_add_chart", "pbix_move_visual",
     "pbix_remove_visual", "pbix_format_visual",
+    # layout and model metadata from the extended set; nothing that returns data values
+    "pbix_rename_page", "pbix_reorder_pages", "pbix_duplicate_page", "pbix_remove_page", "pbix_set_page_visibility",
+    "pbix_format_page", "pbix_duplicate_visual", "pbix_set_visual_sort", "pbix_get_visual_detail",
+    "pbix_add_bookmark", "pbix_get_bookmarks", "pbix_get_theme", "pbix_set_theme", "pbix_recolor",
+    "pbix_get_model_measures", "pbix_get_model_relationships", "pbix_datamodel_modify_measure",
+    "pbix_datamodel_set_measure_category", "pbix_datamodel_modify_column", "pbix_set_sort_by_column", "pbix_doctor",
 )
 
 SYSTEM = """\

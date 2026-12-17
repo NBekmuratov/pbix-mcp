@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — extended MCP tool set (PBIX Studio 0.1.11, tag `studio-v0.1.11`)
+
+- **Bigger default tool set.** `pbix-mcp-authoring` now serves 80 tools by default: the 23 curated ones and 57 more from the full server. The additions cover pages, visuals, bookmarks, filters, theme, settings, model metadata, sort-by columns, grouped evaluations and diagnostics.
+  - Every upstream tool is classified as served, row data or excluded, with the exclusion reasons in `EXCLUDED_TOOLS`. A test fails if a new upstream tool is not classified, or if a served tool takes a file-system path.
+  - `--tools curated` keeps the 23-tool set. `--allow-row-data` adds the six tools that return table rows.
+- **Read-only SQL that really is.** `pbix_datamodel_query_metadata` ran on a temporary copy, so edits did not stick, but `ATTACH DATABASE` and `VACUUM INTO` could write files anywhere on disk. It now runs under an SQLite authorizer that allows reads only. This is fixed in the full server too.
+- **Assistant tools.** The in-app assistant gains the layout and metadata tools: pages, sorting, bookmarks, theme, and measure and column metadata. Still no tool that returns data values.
+- **Destructive hints.** `pbix_remove_page` and `pbix_remove_bookmark` carry `destructiveHint`.
+
 ### Fixed — MCP server audit (PBIX Studio 0.1.10, tag `studio-v0.1.10`)
 
 - **Cross-site requests.**

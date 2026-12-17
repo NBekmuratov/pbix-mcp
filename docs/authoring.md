@@ -8,7 +8,7 @@ llama.cpp, Ollama or vLLM behind Open WebUI:
 
 | | `pbix-mcp-server` | `pbix-mcp-authoring` |
 |---|---|---|
-| Tools | 134 | 23 |
+| Tools | 134 | 80 (`--tools curated`: 23; `--allow-row-data` adds 6) |
 | Tool schema | ~33K tokens | ~5.4K tokens |
 | Visual binding | raw `prototypeQuery` JSON | `category="Stores[Region]"`, `values=["[Total]"]` |
 | DAX written to a measure | any text, unchecked | checked first: brackets, strings, functions, tables, columns, measures |
@@ -35,6 +35,33 @@ llama.cpp, Ollama or vLLM behind Open WebUI:
 right), grows the page downward when needed, and reports the report-level
 filters that will apply to it. Those filters are why a visual can show less
 than an unfiltered `pbix_evaluate_dax` result.
+
+### Extended set (default)
+
+On top of the tools above, `--tools extended` (the default) serves 57 more from
+the full server. Each one acts on an open report through its alias and never
+takes a file-system path:
+
+| Area | Tools |
+|---|---|
+| Pages | `pbix_rename_page`, `pbix_reorder_pages`, `pbix_duplicate_page`, `pbix_remove_page`, `pbix_set_page_visibility`, `pbix_format_page` |
+| Visuals | `pbix_add_visual`, `pbix_duplicate_visual`, `pbix_set_visual_sort`, `pbix_set_visual_property`, `pbix_bind_field_parameter`, `pbix_reference_public_visual`, `pbix_get_visual_detail`, `pbix_get_visual_positions` |
+| Report | bookmarks (get, add, remove); filters (get, set, default slicer selections); theme (get, set, recolor, extract colors); settings; `pbix_svg_measure`; raw layout (read only); resources; format |
+| Model metadata | schema, measures, columns, relationships, hierarchies, sort-by columns, partitions, Power Query M, data sources, RLS roles (read only), perspectives, cultures, incremental refresh; `pbix_datamodel_modify_measure`, `pbix_datamodel_set_measure_category`, `pbix_datamodel_modify_column`, `pbix_set_sort_by_column`; `pbix_datamodel_query_metadata` (read-only SQL, enforced) |
+| Numbers and checks | `pbix_evaluate_dax_grouped`, `pbix_evaluate_dax_per_dimension`, `pbix_evaluate_dax_batch`, `pbix_doctor`, `pbix_performance`, `pbix_diff`, `pbix_get_metadata` |
+
+Left out on purpose; the reasons are kept in `EXCLUDED_TOOLS` in `pbix_mcp/authoring.py`:
+
+- **File-system paths:** export, import, create, images, custom visuals, raw ABF files.
+- **Secrets and security:** `pbix_get_password`, `pbix_set_rls_role`.
+- **Raw escape hatches:** raw SQL DDL on the model, raw layout or visual JSON.
+- **Full model rebuilds:** calculation groups, field parameters, relationship changes and removals, table data rewrites. These take minutes and many GB on large models.
+- **Data loading and refresh:** done in Power BI Desktop.
+
+`--allow-row-data` adds `pbix_get_table_data`, `pbix_query_table`,
+`pbix_find_value`, `pbix_table_stats`, `pbix_data_diff` and
+`pbix_evaluate_rls`. They return table rows, which then sit in the client's
+chat history, so they are off unless asked for.
 
 ## Run it
 
