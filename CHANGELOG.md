@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — PBIX Studio 0.1.0 (this fork; released as tag `studio-v0.1.0`)
+
+- **PBIX Studio desktop app** (`pbix-studio-desktop`, `pip install ".[desktop]"`): edits a local `.pbix` in a native window, with native open/save dialogs and recent files. Secrets are stored in Windows Credential Manager. `.github/workflows/desktop-exe.yml` builds a Windows .exe with PyInstaller and self-tests it with a real open, edit and save before publishing. See `docs/desktop-app.md`.
+- **In-place modeling** (`pbix_mcp.incremental`): calculated tables, calculated columns and relationships are added to an existing model without rebuilding it. Desktop's relationship index format was verified against 26 relationships Desktop stored. New authoring tools: `pbix_add_calculated_table`, `pbix_add_calculated_column`, `pbix_add_relationship`.
+- **Studio editor:**
+  - a Model dialog (relationships, calculated columns and tables);
+  - column properties;
+  - visual formatting and a format painter;
+  - charts in the report theme's data colors.
+- **AI assistant** (`pbix_mcp.assistant`): Open WebUI models and presets.
+  - It retrieves knowledge-base passages for each message.
+  - It runs 15 authoring tools locally on the open report.
+  - Measure values and table rows are not sent to the model.
+- **Open WebUI kit** (`pbix-mcp-openwebui`), **settings** (`pbix_mcp.settings`) and **data sources** (`pbix_mcp.datasources`: PostgreSQL, Excel and entered data as Desktop-shaped M queries).
+
+### Fixed
+
+- A full model rebuild replaced every table's Power Query with embedded rows. It now keeps them.
+- A calculated column whose expression returns a one-row table (`STARTOFMONTH(...)`) broke the rebuild. The value is now taken from that one row.
+- ABF header lookups fail with "unexpected ABF layout" instead of `AttributeError`.
+
 ## [0.9.154] - 2026-11-20
 
 DAX engine fixes, all reported by @allanon2 and solved on our side. #369 and #370 come from PRs #362 and #363 and were measured on Microsoft's MIT sample `2026 Power BI Samples Revamp/AdventureWorks Sales.pbix`. #373-#383 come from PRs #371 and #372 and were measured on Power BI Desktop 2.157.

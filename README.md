@@ -23,6 +23,18 @@ python examples/create_showcase.py
 
 Creates a PBIX with 6 tables, 5 relationships (including chained cross-table lookups), 4 DAX measures, 3 pages, and 14 visuals. Open `showcase_northwind.pbix` in Power BI Desktop — everything works: slicers, cross-filtering, drill-through.
 
+## PBIX Studio — Windows app
+
+**[Download the latest release](https://github.com/nbekmuratov/pbix-mcp/releases/latest)**: unzip and run `PBIX Studio.exe`. No Python, no installer.
+
+Edit a local `.pbix` (Power BI Report Server edition included) without Power BI Desktop:
+
+- pages rendered with values from the DAX engine; add, move, resize and format visuals, using the report's theme;
+- DAX measures, calculated tables, calculated columns and relationships, checked first and written into the existing model in place;
+- an AI assistant that talks to your Open WebUI server, uses its model presets and searches their knowledge bases, then builds measures, model objects and visuals on the open report.
+
+Save, open the result in Power BI Desktop, and upload it to the portal yourself. Studio never connects to Report Server. Setup, timings and limits: [docs/desktop-app.md](docs/desktop-app.md).
+
 ## Quick Start
 
 ```bash
@@ -85,7 +97,7 @@ Add to your MCP config file:
 
 ### Local LLMs and Open WebUI
 
-`pbix-mcp-authoring` serves 22 curated tools (~5.4K tokens of schema instead of ~33K) over stdio or Streamable HTTP. It adds DAX checks before a measure is written, plain field references for visuals (`category="Table[Column]"`, `values=["[Measure]"]`), and confinement to one workspace folder. `pbix-studio` adds a local web editor: pages rendered with engine-computed values, drag-and-drop layout and field wells, and a checked DAX measure editor. See [docs/authoring.md](docs/authoring.md). **PBIX Studio** is the same editor as a Windows desktop app (open a local .pbix, model, build visuals, save; an AI panel backed by Open WebUI presets and their knowledge bases), built as an .exe by GitHub Actions: see [docs/desktop-app.md](docs/desktop-app.md). `pbix-mcp-openwebui setup` wires it into Open WebUI in one command: MCP connection, a knowledge base of your reports' semantic models, a "Power BI Builder" model preset and a nightly sync automation. See [docs/openwebui.md](docs/openwebui.md).
+`pbix-mcp-authoring` serves 22 curated tools (~5.4K tokens of schema instead of ~33K) over stdio or Streamable HTTP. It adds DAX checks before a measure is written, plain field references for visuals (`category="Table[Column]"`, `values=["[Measure]"]`), and confinement to one workspace folder. `pbix-studio` adds a local web editor: pages rendered with engine-computed values, drag-and-drop layout and field wells, and a checked DAX measure editor. See [docs/authoring.md](docs/authoring.md). The same editor ships as the Windows app [PBIX Studio](#pbix-studio--windows-app). `pbix-mcp-openwebui setup` wires it into Open WebUI in one command: MCP connection, a knowledge base of your reports' semantic models, a "Power BI Builder" model preset and a nightly sync automation. See [docs/openwebui.md](docs/openwebui.md).
 
 ### Generic MCP (stdio)
 

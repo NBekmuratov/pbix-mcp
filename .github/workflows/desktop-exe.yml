@@ -61,4 +61,6 @@ jobs:
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
+          name: PBIX Studio ${{ github.ref_name }}
+          body_path: packaging/release-notes.md
           files: ${{ env.ZIP }}
