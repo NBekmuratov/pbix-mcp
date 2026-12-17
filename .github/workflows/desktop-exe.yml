@@ -60,10 +60,19 @@ jobs:
           }
           # Diagnostic (does not fail the build): with the marks kept, .NET should refuse
           # Python.Runtime.dll the way it did on users' PCs before the fix.
+          # The exe.config is moved away for this run so the marks are the only variable.
+          $cfg = "dist\PBIX Studio\PBIX Studio.exe.config"
+          Move-Item $cfg "$cfg.off"
           $env:PBIX_STUDIO_KEEP_DOWNLOAD_MARK = "1"
           $d = Start-Process -FilePath "dist\PBIX Studio\PBIX Studio.exe" -ArgumentList "--selftest" -Wait -PassThru
           Remove-Item Env:PBIX_STUDIO_KEEP_DOWNLOAD_MARK
-          "diagnostic run with download marks kept: exit $($d.ExitCode)"
+          Move-Item "$cfg.off" $cfg
+          "diagnostic run with download marks kept and no exe.config: exit $($d.ExitCode)"
+          # And with the exe.config but the marks kept: does the config alone suffice?
+          $env:PBIX_STUDIO_KEEP_DOWNLOAD_MARK = "1"
+          $c = Start-Process -FilePath "dist\PBIX Studio\PBIX Studio.exe" -ArgumentList "--selftest" -Wait -PassThru
+          Remove-Item Env:PBIX_STUDIO_KEEP_DOWNLOAD_MARK
+          "diagnostic run with download marks kept and the exe.config: exit $($c.ExitCode)"
           # A windowed .exe returns at once when started directly; wait for it.
           $p = Start-Process -FilePath "dist\PBIX Studio\PBIX Studio.exe" -ArgumentList "--selftest" -Wait -PassThru
           $log = Join-Path $env:LOCALAPPDATA "pbix-studio\pbix-studio.log"
