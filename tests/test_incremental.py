@@ -114,6 +114,12 @@ def test_calculated_column_including_related(alias):
     kinds = json.loads(server.pbix_datamodel_query_metadata(
         alias, "SELECT ExplicitName, Type, ExplicitDataType FROM [Column] WHERE Type = 2"))["message"]
     assert "Double | 2 | 1" in kinds and "Region name | 2 | 1" in kinds
+    from pbix_mcp.model_audit import _model
+
+    pos = sorted(r["p"] for r in _model(server._ensure_open(alias))._query_metadata(
+        "SELECT cs.StoragePosition p FROM [Column] c JOIN ColumnStorage cs ON cs.ID = c.ColumnStorageID "
+        "JOIN [Table] t ON t.ID = c.TableID WHERE t.Name = 'Sales'"))
+    assert pos == list(range(len(pos)))  # each new column at the end, no position shared
     _no_errors(alias)
     with pytest.raises(inc.IncrementalError, match="already has a column"):
         inc.add_calculated_column(alias, "Sales", "amount", "1")

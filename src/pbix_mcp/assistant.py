@@ -40,7 +40,7 @@ ASSISTANT_TOOLS = (
     "pbix_add_bookmark", "pbix_get_bookmarks", "pbix_get_theme", "pbix_set_theme", "pbix_recolor",
     "pbix_get_model_measures", "pbix_get_model_relationships", "pbix_datamodel_modify_measure",
     "pbix_datamodel_set_measure_category", "pbix_datamodel_modify_column", "pbix_set_sort_by_column", "pbix_doctor",
-    "pbix_model_audit", "pbix_apply_model_fixes",
+    "pbix_model_audit", "pbix_apply_model_fixes", "pbix_remove_unused_columns",
 )
 
 SYSTEM = """\
@@ -58,6 +58,8 @@ Rules:
 4. For a KPI card use chart "new_card" (Power BI's new Card visual); use "card" only when the user asks
    for the classic card.
 5. Never put table rows in your answer. Report what you changed, briefly.
+6. pbix_apply_model_fixes and pbix_remove_unused_columns: run the preview first, show it, and call again
+   with apply=true only after the user says yes in a later message.
 
 Report pages: {pages}
 

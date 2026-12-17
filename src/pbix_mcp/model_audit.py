@@ -145,6 +145,11 @@ def _layout_names(layout: Any) -> set[str]:
             for k, v in node.items():
                 if k in ("Property", "Level", "Hierarchy") and isinstance(v, str):
                     names.add(v.lower())
+                elif k.lower() == "expression" and isinstance(v, str) and "[" in v:
+                    # report-level measures and visual calculations: DAX inside the layout
+                    qualified, bare, _tables = dax_refs(v)
+                    names.update(c for _t, c in qualified)
+                    names.update(bare)
                 elif k in ("queryRef", "Name", "nativeQueryRef", "metadata") and isinstance(v, str) and "." in v:
                     names.add(v.split(".", 1)[1].lower())
                     names.add(v.rsplit(".", 1)[1].lower())

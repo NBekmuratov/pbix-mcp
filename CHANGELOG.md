@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — remove unused columns at the source (PBIX Studio 0.1.13, tag `studio-v0.1.13`)
+
+- **`pbix_remove_unused_columns`** removes the audit's unused columns in one edit, in two places:
+  - **Power Query:** each table's query gets a last `Table.RemoveColumns` step. On a native SQL query with `EnableFolding=true`, the step folds into the SQL.
+  - **The model:** the columns' metadata and storage go (dictionary, segments, attribute hierarchy and its `H$` table), without reprocessing.
+  - It previews by default and refuses used columns, calculated-table columns and tables with incremental refresh. Any reference left to a deleted object stops the edit.
+- **ABF file removal** (`remove_files_from_abf`): the counterpart of the in-place append. Removed files leave both indexes; the remaining files move down, byte-identical.
+- **Audit:** DAX in report-level measures and visual calculations now counts as use.
+- **Assistant:** runs the preview of a model fix or column removal first, and applies only after the user agrees.
+- **Fixed: calculated columns added in place shared a storage position.** The new column kept the position it had in the scratch model (1), which repeated an existing column's. Power BI Desktop always writes one position per column, so the new column now goes after the table's last one.
+
 ### Added — model audit (PBIX Studio 0.1.12, tag `studio-v0.1.12`)
 
 - **`pbix_model_audit`:** a best-practice audit in the style of Tabular Editor's BPA, with rule IDs and categories that follow the BPA conventions.

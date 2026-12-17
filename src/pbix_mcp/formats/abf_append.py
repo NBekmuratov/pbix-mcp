@@ -159,3 +159,91 @@ def append_files_to_abf(abf: bytes, files: list[tuple[str, bytes]]) -> bytes:
         raise ValueError("BackupLogHeader no longer fits its page.")
     buf[_SIG:_PAGE] = hdr_bytes + b"\x00" * (_PAGE - _SIG - len(hdr_bytes))
     return bytes(buf)
+
+
+def remove_files_from_abf(abf: bytes, rel_paths: set[str]) -> bytes:
+    """Return ``abf`` without the files at ``rel_paths`` (paths as ``list_abf_files`` gives them).
+
+    The remaining data files move down to close the gaps, in their original
+    order; their VirtualDirectory offsets follow. The removed files leave both
+    indexes, the BackupLog's and the VirtualDirectory's, and the header's file
+    count. As in ``append_files_to_abf``, the indexes are edited as text and
+    everything else in them stays byte-identical.
+    """
+    from pbix_mcp.formats.abf_rebuild import list_abf_files
+
+    if not rel_paths:
+        return abf
+    by_path = {f["Path"]: f["StoragePath"] for f in list_abf_files(abf)}
+    missing = sorted(p for p in rel_paths if p not in by_path)
+    if missing:
+        raise ValueError(f"Not in the model's file list: {missing[:3]}")
+    drop = {by_path[p] for p in rel_paths}
+
+    header = abf[_SIG:_PAGE].decode("utf-16-le", errors="replace").rstrip("\x00")
+    vdir_off = _num(r"<m_cbOffsetHeader>(\d+)</m_cbOffsetHeader>", header)
+    vdir_size = _num(r"<DataSize>(\d+)</DataSize>", header)
+    vdir_text, vdir_enc, vdir_bom = _decode(abf[vdir_off:vdir_off + vdir_size])
+    entries = re.findall(r"<BackupFile>.*?</BackupFile>", vdir_text, flags=re.S)
+    log_entry = entries[-1]
+    blog_off = _num(r"<m_cbOffsetHeader>(\d+)</m_cbOffsetHeader>", log_entry)
+    blog_size = _num(r"<Size>(\d+)</Size>", log_entry)
+    data = sorted(((_num(r"<m_cbOffsetHeader>(\d+)</m_cbOffsetHeader>", e), _num(r"<Size>(\d+)</Size>", e),
+                    _text(r"<Path>([^<]*)</Path>", e)) for e in entries[:-1]))
+    if any(off + size > nxt for (off, size, _), (nxt, _s, _p) in zip(data, data[1:])):
+        raise ValueError("Unexpected ABF layout: data files overlap.")
+    if not data or data[-1][0] + data[-1][1] > blog_off or blog_off >= vdir_off:
+        raise ValueError("Unexpected ABF layout: the indexes do not follow the data files.")
+    if log_entry and _text(r"<Path>([^<]*)</Path>", log_entry) in drop:
+        raise ValueError("Refusing to remove the BackupLog.")
+
+    buf = bytearray(abf[:data[0][0]])
+    moved: dict[str, int] = {}
+    for off, size, storage in data:
+        if storage in drop:
+            continue
+        moved[storage] = len(buf)
+        buf.extend(abf[off:off + size])
+
+    blog_text, blog_enc, blog_bom = _decode(abf[blog_off:blog_off + blog_size])
+    removed_log = 0
+
+    def log_file(m: re.Match) -> str:
+        nonlocal removed_log
+        sp = re.search(r"<StoragePath>([^<]*)</StoragePath>", m.group(0))
+        if sp and sp.group(1) in drop:
+            removed_log += 1
+            return ""
+        return str(m.group(0))
+
+    blog_text = re.sub(r"<BackupFile>.*?</BackupFile>", log_file, blog_text, flags=re.S)
+    if removed_log != len(drop):
+        raise ValueError(f"BackupLog lists {removed_log} of the {len(drop)} files to remove.")
+    new_blog_off = len(buf)
+    blog_bytes = _encode(blog_text, blog_enc, blog_bom)
+    buf.extend(blog_bytes)
+    if vdir_off % _PAGE == 0:
+        _pad(buf)
+
+    def vdir_file(m: re.Match) -> str:
+        entry = m.group(0)
+        storage = _text(r"<Path>([^<]*)</Path>", entry)
+        if entry == log_entry:
+            return _set(_set(entry, "m_cbOffsetHeader", new_blog_off), "Size", len(blog_bytes))
+        if storage in drop:
+            return ""
+        return _set(entry, "m_cbOffsetHeader", moved[storage])
+
+    vdir_text = re.sub(r"<BackupFile>.*?</BackupFile>", vdir_file, vdir_text, flags=re.S)
+    new_vdir_off = len(buf)
+    vdir_bytes = _encode(vdir_text, vdir_enc, vdir_bom)
+    buf.extend(vdir_bytes)
+    if len(abf) % _PAGE == 0:
+        _pad(buf)
+
+    files_count = _num(r"<Files>(\d+)</Files>", header) - len(drop)
+    header = _set(_set(_set(header, "m_cbOffsetHeader", new_vdir_off), "DataSize", len(vdir_bytes)),
+                  "Files", files_count)
+    hdr_bytes = header.encode("utf-16-le")
+    buf[_SIG:_PAGE] = hdr_bytes + b"\x00" * (_PAGE - _SIG - len(hdr_bytes))
+    return bytes(buf)

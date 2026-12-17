@@ -31,6 +31,7 @@ llama.cpp, Ollama or vLLM behind Open WebUI:
 | `pbix_evaluate_dax` | Measure values with every option: report slicer defaults, page scope, ISINSCOPE grouping (leave out with `--no-eval`) |
 | `pbix_evaluate_by` | Measures per value of one column, with simple filters, e.g. `by="dimBranches[Region]"`, `filters={"Dates[Year]": [2026]}`; unfiltered otherwise, largest groups first (leave out with `--no-eval`) |
 | `pbix_model_audit`, `pbix_apply_model_fixes` | Best-practice audit in the style of Tabular Editor's BPA, and the metadata fixes it can make (see [Model audit](#model-audit)) |
+| `pbix_remove_unused_columns` | Removes unused columns from each table's Power Query and from the model in one edit (see [Removing unused columns](#removing-unused-columns)) |
 
 `pbix_add_chart` places a visual in the first free slot (rows fill left to
 right), grows the page downward when needed, and reports the report-level
@@ -101,6 +102,43 @@ you drop anything.
 **Fixes.** `pbix_apply_model_fixes` previews by default. With `apply=true` it
 makes every change in one metadata edit. It changes column properties only:
 no table, column or data is removed.
+
+### Removing unused columns
+
+`pbix_remove_unused_columns` removes the columns the audit finds unused, at
+the source. It previews by default; with `apply=true` it makes one edit with
+two parts:
+
+1. **Power Query.** Each affected table's query gets a last step:
+   `#"Removed Unused Columns" = Table.RemoveColumns(<previous step>, {...})`.
+   With a native SQL query and `EnableFolding=true`, this step folds into the
+   SQL as an outer `SELECT` of the remaining columns, provided every earlier
+   step folds. The database then stops sending the removed columns. Other
+   sources drop the columns in Power Query after reading them. The preview
+   says which case applies to each table.
+2. **The model.** The columns' metadata and storage are deleted: dictionary,
+   segments, attribute hierarchy and its `H$` table, and annotations. This is
+   how Analysis Services deletes a column, with no reprocessing; every other
+   column's bytes stay as they were.
+
+The model must change together with the query. A column that the query no
+longer returns fails the next refresh with "The column does not exist in the
+rowset". Files from current Power BI Desktop keep each query only in its
+table's partition, so both parts are in the DataModel.
+
+**Refused:**
+
+- columns the audit counts as used;
+- columns of calculated tables (change the table's DAX instead);
+- tables with incremental refresh, or whose partition is not a Power Query (M) partition;
+- any removal that would leave a table with no columns.
+
+Before writing, every remaining metadata row is checked for a reference to a
+deleted object; if one is found, nothing changes.
+
+**Before you upload.** Save under a new name, open the file in Power BI
+Desktop, check the visuals and refresh it. The check cannot see other reports
+on the server that use the same model.
 
 ## Run it
 

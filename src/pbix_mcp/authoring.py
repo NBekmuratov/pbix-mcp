@@ -1188,6 +1188,61 @@ def pbix_apply_model_fixes(alias: str, rules: str, date_format: str = "", apply:
                            data={"changes": len(changes), "applied": out["applied"]}).to_text()
 
 
+def pbix_remove_unused_columns(alias: str, columns: str = "", apply: bool = False) -> str:
+    """Remove unused columns at the source: a final Table.RemoveColumns step in each table's Power Query
+    (a native SQL query with EnableFolding=true folds it into the SQL, so the database stops sending
+    them) and the columns' metadata and storage in the model, in one edit. Previews unless apply=true.
+
+    Only columns pbix_model_audit finds unused are removed (nothing in the model or the report refers to
+    them); others are refused with the reason. Calculated-table columns and tables with incremental refresh
+    are refused. Show the user the preview first: other reports on the server that use this model are not
+    checked. Save under a new name, open the file in Power BI Desktop and refresh before uploading.
+
+    Args:
+        alias: The alias of the open file
+        columns: Optional comma-separated "Table[Column]" list; default: every unused column
+        apply: false (default) lists the columns, sizes and the new query step; true makes the change
+    """
+    from pbix_mcp import column_removal
+
+    wanted = [c.strip() for c in re.split(r",(?![^\[]*\])", columns) if c.strip()] if columns.strip() else None
+    try:
+        out = column_removal.apply(alias, wanted, dry_run=not apply)
+    except column_removal.RemovalError as exc:
+        return _error(str(exc), "REMOVAL_REFUSED")
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), "REMOVAL_FAILED")
+    mb = 1048576
+    cols = out["columns"]
+    lines = []
+    if out["applied"]:
+        before, after = out["datamodel_bytes"]
+        lines.append(f"Removed {len(cols)} columns ({out['bytes'] / mb:.1f} MB of storage). DataModel "
+                     f"{before / mb:.1f} -> {after / mb:.1f} MB compressed. Save under a new name, then open it in "
+                     "Power BI Desktop and refresh before uploading.")
+    elif cols:
+        lines.append(f"Preview: {len(cols)} unused columns, {out['bytes'] / mb:.1f} MB of storage. "
+                     "Call again with apply=true to remove them.")
+    else:
+        lines.append("No column can be removed.")
+    for table, t in out["tables"].items():
+        sizes = {c["name"]: c["bytes"] for c in cols if c["table"] == table}
+        lines.append(f"\n{table}: " + ", ".join(f"{c} ({sizes.get(c, 0) / mb:.1f} MB)" for c in t["columns"]))
+        if t["note"]:
+            lines.append(f"  query: {t['note']}")
+        if t["query"] and not out["applied"]:
+            q = t["query"]
+            at = q.rfind('#"', 0, q.rfind("= Table.RemoveColumns("))
+            step = q[at:q.rfind("\nin")]
+            lines.append("  new last step: " + " ".join(step.split())[:600])
+    if out["refused"]:
+        lines.append("\nNot removed:")
+        lines.extend(f"  - {r}" for r in out["refused"][:200])
+    return ToolResponse.ok("\n".join(lines), data={"columns": len(cols), "bytes": out["bytes"],
+                                                   "applied": out["applied"], "refused": len(out["refused"])}
+                           ).to_text()
+
+
 # Tools re-exported unchanged from the full server.
 PASSTHROUGH_TOOLS = (
     "pbix_close", "pbix_list_open", "pbix_list_tables", "pbix_get_pages",
@@ -1259,7 +1314,7 @@ EXCLUDED_TOOLS = {
 }
 AUTHORING_TOOLS = (pbix_list_fields, pbix_validate_dax, pbix_add_measure, pbix_update_measure, pbix_add_chart,
                    pbix_add_calculated_table, pbix_add_calculated_column, pbix_add_relationship,
-                   pbix_model_audit, pbix_apply_model_fixes)
+                   pbix_model_audit, pbix_apply_model_fixes, pbix_remove_unused_columns)
 
 INSTRUCTIONS = """\
 Edits Power BI .pbix files in one workspace folder. Workflow:
@@ -1269,7 +1324,8 @@ Edits Power BI .pbix files in one workspace folder. Workflow:
    pbix_add_calculated_table and pbix_add_relationship for modeling (data is loaded in Power BI Desktop).
 4. pbix_get_pages, then pbix_add_chart (or pbix_add_page first).
 5. pbix_save under a NEW file name; a person reviews it in Power BI Desktop.
-To review a model against best practices: pbix_model_audit, then pbix_apply_model_fixes (preview first).
+To review a model against best practices: pbix_model_audit, then pbix_apply_model_fixes and
+pbix_remove_unused_columns (each previews first; show the user the preview).
 Columns are Table[Column] ('Table name'[Column] with spaces); measures are [Measure].
 """
 
@@ -1280,7 +1336,8 @@ Columns are Table[Column] ('Table name'[Column] with spaces); measures are [Meas
 EDIT_LOCK = threading.RLock()
 ENGINE_LOCK = threading.RLock()
 
-DESTRUCTIVE = {"pbix_remove_visual", "pbix_datamodel_remove_measure", "pbix_remove_page", "pbix_remove_bookmark"}
+DESTRUCTIVE = {"pbix_remove_visual", "pbix_datamodel_remove_measure", "pbix_remove_page", "pbix_remove_bookmark",
+               "pbix_remove_unused_columns"}
 
 
 def _threaded(fn: Callable[..., str]) -> Callable[..., Any]:

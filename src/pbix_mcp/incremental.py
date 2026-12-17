@@ -656,12 +656,19 @@ def add_calculated_column(alias: str, table: str, name: str, expression: str) ->
                 return False
             return t != "Annotation" or row["ObjectID"] == col["ID"]
 
+        # the new column goes after the table's last one: the scratch model's position would repeat one
+        next_pos = dst.execute(
+            "SELECT COALESCE(MAX(cs.StoragePosition), -1) + 1 FROM [Column] c "
+            "JOIN ColumnStorage cs ON cs.ID = c.ColumnStorageID WHERE c.TableID = ?", (tgt["tid"],)).fetchone()[0]
+
         def edit(t, row):
             out = {}
             for k, v in row.items():
                 if k != "ID" and isinstance(v, int) and v in remap:
                     v = remap[v]
                 out[k] = text(v)
+            if t == "ColumnStorage" and row.get("ColumnID") == col["ID"]:
+                out["StoragePosition"] = next_pos
             return out
 
         max_new = _copy_rows(src, dst, select, edit)
