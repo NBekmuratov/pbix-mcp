@@ -381,7 +381,7 @@ async function pumpQueue() {
   S.busy = true;
   const slow = setTimeout(() => {
     S.loadingNote = true;
-    setBanner("Loading the model into the DAX engine. The first load of a large model can take a couple of minutes.");
+    setBanner("Loading the model into the DAX engine (once per file; under a minute for a 300 MB report).");
   }, 2500);
   try {
     S.data[job.key] = await api(`/api/data?alias=${encodeURIComponent(S.alias)}&page=${job.page}&index=${job.index}`);

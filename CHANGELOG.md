@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — PBIX Studio 0.1.6 (tag `studio-v0.1.6`): models load about 3x faster
+
+Measured on a 300 MB Report Server report (18 tables, 4.7M rows, 172M cells):
+
+| | Before | After |
+|---|---|---|
+| Loading the model into the DAX engine | 115 s | 40 s |
+| Peak memory | 6.5 GB | 4.7 GB |
+| Table decode alone | 93.6 s | 28.9 s |
+
+- `read_table_from_abf` converts each distinct dictionary value once and maps the rows through that lookup, instead of converting every row. A date column built one datetime per row: 17.6M on this model.
+- Value-encoded columns convert each distinct stored number once.
+- Rows are built with one transpose instead of per-cell appends.
+- IDF bit-unpacking reads all words in one `struct` call and unpacks each bit position across words with a strided slice. Numeric dictionaries are read in one call.
+- Rows now share one object per distinct value, which is what saves the memory.
+- Every table of the report decodes identically to before, cell for cell, with type and OLE serial.
+- **Saving no longer discards the loaded model.** Saving packs the working copy as it is, but it used to throw the DAX context away, so the next page after every save reloaded the whole model.
+
 ### Added — PBIX Studio 0.1.5 (tag `studio-v0.1.5`): reference labels on the new card
 
 - `pbix_add_chart(chart="new_card", values=["[Loans YTD]"], references=["[Loans PYTD]", ...])` adds reference labels, the "YTD vs PYTD" line under a KPI value.

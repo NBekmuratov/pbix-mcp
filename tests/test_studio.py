@@ -227,3 +227,16 @@ def test_new_card_reference_labels_are_read_back():
     v = describe_visual({"config": json.dumps({"singleVisual": single})}, 0)
     assert [r["name"] for r in v["references"]] == ["Loans LY", "Loans PYTD"]
     assert v["references"][0]["table"] == "M" and v["references"][0]["for"] == "M.Loans YTD"
+
+
+def test_save_keeps_the_loaded_model(client):
+    """Saving packs the working copy unchanged; reloading a large model after every save cost minutes."""
+    alias = _open(client)
+    server._get_dax_context(alias)
+    client.post("/api/measure", json={"alias": alias, "mode": "add", "table": "Sales", "name": "Twice",
+                                      "expression": "[Total] * 2"})
+    ctx = server._dax_cache.get(alias)
+    assert ctx is not None
+    r = client.post("/api/save", json={"alias": alias, "file": "copy.pbix", "overwrite": True})
+    assert r.status_code == 200, r.text
+    assert server._dax_cache.get(alias) is ctx

@@ -1984,7 +1984,9 @@ def pbix_save(alias: str, output_path: str = "", overwrite: bool = False, backup
         if info.get("pbip_dir") and not output_path:
             summary = _save_pbip(info)
             info["modified"] = False
-            _dax_cache.pop(alias, None)
+            # Saving writes the working copy out; the model in it is unchanged,
+            # so the loaded DAX context stays valid (reloading a large model
+            # after every save cost minutes).
             return ToolResponse.ok(summary).to_text()
 
         target = output_path or info["path"]
@@ -2007,8 +2009,9 @@ def pbix_save(alias: str, output_path: str = "", overwrite: bool = False, backup
         # and the original on disk would never receive them.
         if target == info["path"]:
             info["modified"] = False
-        # Clear DAX cache since data may have changed
-        _dax_cache.pop(alias, None)
+        # The DAX context stays: saving packs the working copy as it is, so the
+        # loaded model still matches it. Every edit that changes the model
+        # drops or patches the context itself.
         size = os.path.getsize(target)
         return ToolResponse.ok(f"Saved '{alias}' to {target} ({size:,} bytes)").to_text()
     except PBIXMCPError as e:

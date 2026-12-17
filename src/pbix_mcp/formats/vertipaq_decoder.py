@@ -400,20 +400,9 @@ def _decode_numeric_dictionary(buf: bytes, pos: int, dict_type: int) -> list:
     elem_size = struct.unpack_from("<I", buf, pos)[0]
     pos += 4
 
-    values = []
-    for _ in range(count):
-        if dict_type == DICT_TYPE_REAL:
-            val = struct.unpack_from("<d", buf, pos)[0]
-            pos += 8
-        elif elem_size == 4:
-            val = struct.unpack_from("<i", buf, pos)[0]
-            pos += 4
-        else:
-            val = struct.unpack_from("<q", buf, pos)[0]
-            pos += 8
-        values.append(val)
-
-    return values
+    # One unpack for all entries (same values as reading them one by one).
+    fmt = "d" if dict_type == DICT_TYPE_REAL else ("i" if elem_size == 4 else "q")
+    return list(struct.unpack_from(f"<{count}{fmt}", buf, pos)) if count else []
 
 
 # ---------------------------------------------------------------------------
@@ -578,11 +567,9 @@ def _decode_idf_segment_at(
             f"more than the remaining {len(buf) - p:,} bytes can hold")
     p += 8
 
-    # Read sub-segment uint64 words
-    sub_words = []
-    for _ in range(ss_word_count):
-        sub_words.append(struct.unpack_from("<Q", buf, p)[0])
-        p += 8
+    # Read sub-segment uint64 words (one unpack for all of them)
+    sub_words = struct.unpack_from(f"<{ss_word_count}Q", buf, p) if ss_word_count else ()
+    p += 8 * ss_word_count
 
     # Pre-decode the ENTIRE bit-packed sub-segment into one flat array. The
     # values for every bit-packed primary entry are stored contiguously here
@@ -593,10 +580,16 @@ def _decode_idf_segment_at(
     values_per_word = 64 // bit_width if bit_width > 0 else 0
     mask = (1 << bit_width) - 1 if bit_width > 0 else 0
     bitpacked_values: list[int] = []
-    if values_per_word:
-        for word in sub_words:
-            for j in range(values_per_word):
-                bitpacked_values.append(((word >> (j * bit_width)) & mask) + bitpacked_add)
+    if values_per_word and sub_words:
+        # value k of the flat array is bits [j*bw, (j+1)*bw) of word k // vpw,
+        # j = k % vpw: unpack each bit position across all words at once and
+        # interleave with a strided slice (same values as word-by-word).
+        bitpacked_values = [0] * (len(sub_words) * values_per_word)
+        for j in range(values_per_word):
+            shift = j * bit_width
+            bitpacked_values[j::values_per_word] = [(w >> shift) & mask for w in sub_words]
+        if bitpacked_add:
+            bitpacked_values = [v + bitpacked_add for v in bitpacked_values]
 
     # Decode primary entries. A primary entry is a bit-packed marker when
     # `data_value + bit_packed_offset == 0xFFFFFFFF` (Power BI stores each
@@ -694,6 +687,21 @@ def _reconstruct_value_encoded(n, data_type: str):
     if data_type == "Float64":
         return float(n)
     return n
+
+
+def _convert_dictionary(dict_values: list, data_type: str) -> list:
+    """``_reconstruct_value(v, data_type, False)`` for every dictionary entry, in bulk."""
+    if data_type == "Boolean":
+        return list(map(bool, dict_values))
+    if data_type == "DateTime":
+        return [_oa_date_to_python(v) for v in dict_values]
+    if data_type == "Decimal":
+        return [v / 10000.0 for v in dict_values]
+    if data_type == "Float64":
+        return list(map(float, dict_values))
+    if data_type == "Int64":
+        return list(map(int, dict_values))
+    return list(dict_values)  # String and anything else: as stored
 
 
 def _reconstruct_value(dict_value, data_type: str, is_null: bool):
@@ -1057,32 +1065,27 @@ def read_table_from_abf(
             if dict_entry is None and ds_type == 2:
                 base = ds_base_id if ds_base_id is not None else 0
                 mag = ds_magnitude if ds_magnitude else 1.0
-                values: list = []
-                for idx in indices:
-                    if _null_offset and idx == 0:
-                        values.append(None)  # the reserved blank/NULL slot
-                    else:
-                        values.append(
-                            _reconstruct_value_encoded((idx + _rle_base + base) / mag, data_type)
-                        )
+                # Convert each DISTINCT stored number once, then map the rows
+                # through it in C (a 3.3M-row date column holds a few thousand
+                # dates; converting per row built 17.6M datetimes on one model).
+                conv = {idx: (None if _null_offset and idx == 0  # the reserved blank/NULL slot
+                              else _reconstruct_value_encoded((idx + _rle_base + base) / mag, data_type))
+                        for idx in set(indices)}
+                values: list = list(map(conv.__getitem__, indices))
                 col_data.append((col_name, data_type, values))
                 continue
 
-            # Map indices to values (hash / dictionary encoding)
+            # Map indices to values (hash / dictionary encoding): convert each
+            # dictionary entry once into a lookup indexed like the stored ids
+            # (slot 0 is the blank when the column has nulls), then map the rows.
             has_nulls = meta_info["has_nulls"]
             null_offset = 1 if has_nulls else 0
-            values = []
-            for idx in indices:
-                if has_nulls and idx == 0:
-                    values.append(_reconstruct_value(None, data_type, True))
-                else:
-                    dict_idx = idx - null_offset
-                    if 0 <= dict_idx < len(dict_values):
-                        values.append(
-                            _reconstruct_value(dict_values[dict_idx], data_type, False)
-                        )
-                    else:
-                        values.append(None)
+            lut = [None] * null_offset + _convert_dictionary(dict_values, data_type)
+            if indices and min(indices) >= 0 and max(indices) < len(lut):
+                values = list(map(lut.__getitem__, indices))
+            else:  # ids outside the dictionary read as blank, as before
+                n_lut = len(lut)
+                values = [lut[i] if 0 <= i < n_lut else None for i in indices]
             col_data.append((col_name, data_type, values))
         elif row_count == 0:
             col_data.append((col_name, data_type, []))
@@ -1114,17 +1117,21 @@ def read_table_from_abf(
     # Determine row count from first valid column
     n_rows = len(valid_cols[0][2]) if valid_cols else 0
 
-    # Build rows
+    # Build rows: one transpose in C when every column has all the rows
+    # (the usual case); shorter columns pad with None as before.
     col_names = [name for name, _, _ in valid_cols]
-    rows = []
-    for i in range(n_rows):
-        row = []
-        for _, _, vals in valid_cols:
-            if i < len(vals):
-                row.append(vals[i])
-            else:
-                row.append(None)
-        rows.append(row)
+    if all(len(vals) == n_rows for _, _, vals in valid_cols):
+        rows = list(map(list, zip(*(vals for _, _, vals in valid_cols))))
+    else:
+        rows = []
+        for i in range(n_rows):
+            row = []
+            for _, _, vals in valid_cols:
+                if i < len(vals):
+                    row.append(vals[i])
+                else:
+                    row.append(None)
+            rows.append(row)
 
     out: dict = {"columns": col_names, "rows": rows}
     if with_storage and col_layout:
