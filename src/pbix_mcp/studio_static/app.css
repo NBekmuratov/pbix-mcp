@@ -150,9 +150,18 @@ body.no-file .pane > :not(.pane-tabs) { opacity: .5; pointer-events: none; }
 .visual .vtitle { flex: none; font-size: 14px; padding: 6px 10px 2px; line-height: 1.25; overflow: hidden;
   text-overflow: ellipsis; color: #252423; }
 .visual .vbody { position: relative; flex: 1; min-height: 0; padding: 4px 8px; }
-.visual .handle { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize;
-  background: #fff; border: 2px solid var(--accent); width: 11px; height: 11px; border-radius: 1px; display: none; }
+/* eight resize handles on the selected visual */
+.visual .handle { position: absolute; width: 9px; height: 9px; background: #fff; border: 1.5px solid var(--accent);
+  border-radius: 1px; display: none; z-index: 2; }
 .visual.selected .handle { display: block; }
+.visual .h-n, .visual .h-s { left: calc(50% - 4.5px); cursor: ns-resize; }
+.visual .h-e, .visual .h-w { top: calc(50% - 4.5px); cursor: ew-resize; }
+.visual .h-n, .visual .h-ne, .visual .h-nw { top: 0; }
+.visual .h-s, .visual .h-se, .visual .h-sw { bottom: 0; }
+.visual .h-e, .visual .h-ne, .visual .h-se { right: 0; }
+.visual .h-w, .visual .h-nw, .visual .h-sw { left: 0; }
+.visual .h-ne, .visual .h-sw { cursor: nesw-resize; }
+.visual .h-nw, .visual .h-se { cursor: nwse-resize; }
 .visual .loading, .visual .msg { color: var(--muted); font-size: 12px; padding: 6px; }
 .visual .placeholder { position: absolute; inset: 4px; border: 1px dashed #c8c6c4; display: flex;
   flex-direction: column; overflow: hidden; align-items: center; justify-content: center; text-align: center; color: var(--muted); font-size: 12px;
@@ -203,7 +212,8 @@ body.painting .visual:hover { outline: 2px dashed var(--accent); }
 #ai-panel { display: flex; flex-direction: column; height: calc(100% - 46px); padding-top: 8px; }
 #ai-panel[hidden] { display: none; }
 #ai-log { flex: 1; overflow: auto; margin: 10px 0; display: flex; flex-direction: column; gap: 8px; min-height: 160px; }
-.ai-msg { padding: 7px 9px; border-radius: 3px; white-space: pre-wrap; word-break: break-word; font-size: 12.5px; }
+.ai-msg { padding: 7px 9px; border-radius: 3px; word-break: break-word; font-size: 12.5px; }
+.ai-user { white-space: pre-wrap; }
 .ai-user { background: var(--accent-wash); align-self: flex-end; max-width: 92%; }
 .ai-assistant { background: #f3f4f6; }
 .ai-tool { font-size: 12px; color: var(--ink-2); padding: 1px 0 1px 9px; box-shadow: inset 2px 0 0 #c9d6f6; }
@@ -264,3 +274,29 @@ body.painting .visual:hover { outline: 2px dashed var(--accent); }
 .newcard { justify-content: safe center; overflow: hidden; }
 .ref-value { font-size: 14px; font-weight: 600; color: #252423; }
 #ai-panel.disconnected #ai-model-row { display: none; }
+
+/* Markdown in assistant replies */
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 7px; line-height: 1.45; }
+.md h4, .md h5, .md h6 { margin: 10px 0 4px; font-size: 12.5px; font-weight: 600; }
+.md h4 { font-size: 13.5px; }
+.md ul, .md ol { margin: 0 0 7px; padding-left: 18px; }
+.md li { margin: 2px 0; line-height: 1.4; }
+.md strong { font-weight: 600; }
+.md a { color: var(--accent-ink); }
+.md code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; background: #e6e8eb; padding: 0 3px;
+  border-radius: 2px; }
+.md blockquote { margin: 0 0 7px; padding: 1px 0 1px 9px; box-shadow: inset 2px 0 0 var(--rule); color: var(--ink-2); }
+.md .code { margin: 0 0 8px; border: 1px solid var(--rule); border-radius: 3px; background: #fff; overflow: hidden; }
+.md .code-head { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px 2px 8px;
+  font-size: 11px; color: var(--ink-2); border-bottom: 1px solid var(--rule-2); background: #f7f8f9; }
+.md .code-head .copy { border: 0; background: none; padding: 1px 6px; font-size: 11px; color: var(--accent-ink); }
+.md pre { margin: 0; padding: 7px 8px; overflow-x: auto; }
+.md pre code { background: none; padding: 0; font-size: 11.5px; line-height: 1.45; white-space: pre; }
+.md .table-wrap { overflow-x: auto; margin: 0 0 8px; }
+.md table { border-collapse: collapse; font-size: 11.5px; min-width: 100%; }
+.md th, .md td { padding: 3px 7px; border-bottom: 1px solid var(--rule-2); text-align: left; vertical-align: top; }
+.md th { font-weight: 600; border-bottom-color: var(--rule); white-space: nowrap; }
+.md td.n, .md th.n { text-align: right; font-variant-numeric: tabular-nums; }
+.visual .msg.trunc { position: absolute; right: 8px; top: -2px; padding: 0 4px; font-size: 10.5px; background: rgba(255,255,255,.85); }

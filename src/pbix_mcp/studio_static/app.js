@@ -277,7 +277,7 @@ function visualElement(v, order) {
   const title = titleElement(v);
   if (title) node.append(title);
   const body = el("div", { class: "vbody" });
-  node.append(body, el("div", { class: "handle" }));
+  node.append(body, ...["n", "s", "e", "w", "ne", "nw", "se", "sw"].map((dir) => el("div", { class: `handle h-${dir}`, "data-dir": dir })));
   fillBody(body, v);
   node.addEventListener("pointerdown", (e) => startDrag(e, v, node));
   return node;
@@ -371,7 +371,10 @@ function fillBody(body, v) {
 
 /* ---------------- data ---------------- */
 
-const dataKey = (v) => `${S.alias}|${S.page}|${v.index}|${S.state.version}`;
+// what a visual's numbers depend on: its binding, its sort, the report filters and the model.
+// Moving, resizing or formatting a visual keeps its data; it is redrawn, not re-queried.
+const dataKey = (v) => `${S.alias}|${S.page}|${v.index}|${v.type}|${JSON.stringify(v.fields)}|${JSON.stringify(v.sort || [])}|`
+  + `${JSON.stringify(S.state.report_filters || [])}|${S.state.model_version || S.state.version}`;
 
 function requestData(v) {
   if (!S.live || !v.renderable || v.type === "textbox" || S.data[dataKey(v)]) return;
@@ -560,12 +563,6 @@ function drawSlicer(body, v, d) {
 
 /* charts */
 
-function niceMax(v) {
-  if (v <= 0) return 1;
-  const p = Math.pow(10, Math.floor(Math.log10(v)));
-  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
-  return 10 * p;
-}
 const svg = (w, h, inner) => `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${inner}</svg>`;
 
 function drawChart(body, d, w, h) {
@@ -577,117 +574,196 @@ function drawChart(body, d, w, h) {
   else if (/line|area/i.test(t) && !/Column/.test(t)) html = lineSvg(d, w, h, /area/i.test(t), /stacked/i.test(t));
   else html = columnSvg(d, w, h);
   body.innerHTML = html;
-  if (d.truncated) body.append(el("div", { class: "msg", style: "position:absolute;right:6px;bottom:0" }, "first categories"));
+  if (d.truncated) body.append(el("div", { class: "msg trunc", title: "Studio previews the first 60 categories" }, "First 60 shown"));
 }
 
-function legendSvg(d, w) {
-  if (d.series.length < 2) return ["", 0];
-  let x = 4, out = "";
-  d.series.forEach((s, i) => {
-    out += `<rect x="${x}" y="2" width="9" height="9" fill="${PALETTE[i % PALETTE.length]}"/><text x="${x + 12}" y="10">${esc(s.name)}</text>`;
-    x += 22 + Math.min(120, s.name.length * 6);
+/* Axis and legend helpers shared by the column, bar and line charts. */
+
+const _measure = document.createElement("canvas").getContext("2d");
+function textW(text, size = 11) {
+  _measure.font = `${size}px "Segoe UI", sans-serif`;
+  return _measure.measureText(String(text)).width;
+}
+function clip(text, px, size = 11) {
+  // shorten a label to fit px, with an ellipsis
+  let t = String(text);
+  if (textW(t, size) <= px) return t;
+  while (t.length > 1 && textW(t + "…", size) > px) t = t.slice(0, -1);
+  return t + "…";
+}
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= raw) return m * p;
+  return 10 * p;
+}
+function niceDomain(lo, hi, ticks = 4) {
+  // a range that includes 0 and ends on round numbers, with its tick values
+  lo = Math.min(0, lo); hi = Math.max(0, hi);
+  if (hi === lo) hi = lo + 1;
+  const step = niceStep((hi - lo) / ticks);
+  const a = Math.floor(lo / step + 1e-9) * step, b = Math.ceil(hi / step - 1e-9) * step;
+  const out = [];
+  for (let v = a; v <= b + step / 2; v += step) out.push(Math.abs(v) < step / 1e6 ? 0 : v);
+  return { lo: a, hi: b, ticks: out };
+}
+function legendSvg(series, w, force) {
+  // one swatch per series, wrapped onto as many lines as the width needs
+  if (series.length < 2 && !force) return ["", 0];
+  let x = 4, y = 2, out = "";
+  series.forEach((s) => {
+    const tw = Math.min(textW(s.name), w * 0.6);
+    if (x > 4 && x + 14 + tw > w) { x = 4; y += 14; }
+    const swatch = s.axis === "y2"
+      ? `<line x1="${x}" x2="${x + 10}" y1="${y + 5}" y2="${y + 5}" stroke="${s.color}" stroke-width="2.5"/>`
+      : `<rect x="${x}" y="${y}" width="9" height="9" fill="${s.color}"/>`;
+    out += `${swatch}<text x="${x + 13}" y="${y + 9}">${esc(clip(s.name, w * 0.6))}</text>`;
+    x += 13 + tw + 12;
   });
-  return [out, 16];
+  return [out, y + 16];
 }
-
-function stackInfo(d) {
-  const stacked = /^(barChart|columnChart|stackedAreaChart|hundredPercent)/.test(d.type);
-  const percent = /hundredPercent/.test(d.type);
-  const n = d.categories.length;
-  const totals = Array.from({ length: n }, (_, i) => d.series.reduce((a, s) => a + Math.max(0, s.values[i] || 0), 0));
-  const max = percent ? 1 : stacked ? Math.max(...totals, 0) :
-    Math.max(...d.series.flatMap((s) => s.values.map((x) => x || 0)), 0);
-  return { stacked, percent, totals, max: niceMax(max) };
+function categoryLabels(cats, X, band, y, maxPx) {
+  // horizontal labels, every nth when they would collide
+  const widest = Math.max(...cats.map((c) => textW(fmtCat(c))), 1);
+  const every = Math.max(1, Math.ceil((Math.min(widest, maxPx) + 8) / Math.max(band, 1)));
+  let out = "";
+  cats.forEach((c, i) => {
+    if (i % every === 0) out += `<text x="${X(i)}" y="${y}" text-anchor="middle">${esc(clip(fmtCat(c), Math.max(band * every - 6, 24)))}</text>`;
+  });
+  return out;
 }
+const colorOf = (i) => PALETTE[i % PALETTE.length];
 
 function columnSvg(d, w, h) {
-  const [leg, lh] = legendSvg(d, w);
-  const { stacked, percent, totals, max } = stackInfo(d);
-  const left = 44, bottom = 34, top = 6 + lh, ph = h - top - bottom, pw = w - left - 6;
-  const n = d.categories.length, band = pw / n, k = stacked ? 1 : d.series.length;
-  const bw = Math.max(1, (band * 0.7) / k);
-  let out = leg;
-  for (let i = 0; i <= 4; i++) {
-    const y = top + ph - (ph * i) / 4;
-    out += `<line x1="${left}" x2="${w - 4}" y1="${y}" y2="${y}" stroke="#eee"/><text x="${left - 4}" y="${y + 4}" text-anchor="end">${fmtValue((max * i) / 4, percent ? "0%" : d.format, true)}</text>`;
+  // clustered / stacked / 100% columns; negatives below a zero line; combo lines on a right axis
+  const series = d.series.map((s, i) => ({ ...s, color: colorOf(i) }));
+  const cols = series.filter((s) => s.axis !== "y2"), lines = series.filter((s) => s.axis === "y2");
+  const combo = lines.length > 0;
+  const stacked = /^(columnChart|hundredPercent|lineStackedColumn)/.test(d.type);
+  const percent = /hundredPercent/.test(d.type);
+  const n = d.categories.length;
+  const pos = Array(n).fill(0), neg = Array(n).fill(0);
+  let lo = 0, hi = 0;
+  for (let i = 0; i < n; i++) {
+    let p = 0, q = 0;
+    for (const s of cols) { const v = s.values[i] || 0; if (v >= 0) p += v; else q += v; }
+    if (percent) { lo = Math.min(lo, q ? -1 : 0); hi = 1; }
+    else if (stacked) { hi = Math.max(hi, p); lo = Math.min(lo, q); }
+    else for (const s of cols) { const v = s.values[i] || 0; hi = Math.max(hi, v); lo = Math.min(lo, v); }
+    pos[i] = p; neg[i] = q;
   }
-  d.categories.forEach((c, i) => {
-    let acc = 0;
-    d.series.forEach((s, j) => {
-      let v = Math.max(0, s.values[i] || 0);
-      if (percent) v = totals[i] ? v / totals[i] : 0;
-      const bh = (ph * v) / max;
-      const x = left + band * i + band * 0.15 + (stacked ? 0 : bw * j);
-      const y = top + ph - bh - (stacked ? (ph * acc) / max : 0);
-      out += `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${PALETTE[j % PALETTE.length]}"><title>${esc(fmtCat(c))}: ${esc(fmtValue(s.values[i], d.format))}</title></rect>`;
-      acc += v;
+  const D = niceDomain(lo, hi);
+  const fmtTick = (v) => fmtValue(v, percent ? "0%" : d.format, true);
+  const [leg, lh] = legendSvg(series, w, combo);
+  const left = Math.max(30, ...D.ticks.map((v) => textW(fmtTick(v)))) + 8;
+  let D2 = null, right = 6;
+  if (combo) {
+    const all = lines.flatMap((s) => s.values.filter((v) => typeof v === "number"));
+    D2 = niceDomain(Math.min(...all, 0), Math.max(...all, 0));
+    right = Math.max(...D2.ticks.map((v) => textW(fmtValue(v, d.format2 || d.format, true)))) + 10;
+  }
+  const top = 6 + lh, bottom = 20, ph = Math.max(10, h - top - bottom), pw = Math.max(10, w - left - right);
+  const Y = (v) => top + ph - (ph * (v - D.lo)) / (D.hi - D.lo);
+  const band = pw / n, k = stacked ? 1 : Math.max(1, cols.length);
+  const bw = Math.max(1, (band * 0.72) / k);
+  const X = (i) => left + band * i + band / 2;
+  let out = leg;
+  for (const v of D.ticks) {
+    out += `<line x1="${left}" x2="${left + pw}" y1="${Y(v)}" y2="${Y(v)}" stroke="${v === 0 ? "#c8c6c4" : "#eee"}"/>`
+      + `<text x="${left - 5}" y="${Y(v) + 4}" text-anchor="end">${fmtTick(v)}</text>`;
+  }
+  for (let i = 0; i < n; i++) {
+    let up = 0, down = 0;
+    cols.forEach((s, j) => {
+      let v = s.values[i];
+      if (typeof v !== "number") return;
+      if (percent) v = v / ((v >= 0 ? pos[i] : -neg[i]) || 1);
+      const base = stacked ? (v >= 0 ? up : down) : 0;
+      if (stacked) { if (v >= 0) up += v; else down += v; }
+      const y0 = Y(base), y1 = Y(base + v);
+      const x = left + band * i + band * 0.14 + (stacked ? 0 : bw * j);
+      out += `<rect x="${x}" y="${Math.min(y0, y1)}" width="${bw}" height="${Math.max(0.5, Math.abs(y1 - y0))}" fill="${s.color}">`
+        + `<title>${esc(fmtCat(d.categories[i]))} · ${esc(s.name)}: ${esc(fmtValue(s.values[i], d.format))}</title></rect>`;
     });
-    const every = Math.ceil(n / Math.max(1, Math.floor(pw / 60)));
-    if (i % every === 0) {
-      const label = fmtCat(c).slice(0, 14);
-      out += `<text x="${left + band * i + band / 2}" y="${h - bottom + 14}" text-anchor="middle">${esc(label)}</text>`;
+  }
+  if (combo) {
+    const Y2 = (v) => top + ph - (ph * (v - D2.lo)) / (D2.hi - D2.lo);
+    for (const v of D2.ticks) out += `<text x="${left + pw + 5}" y="${Y2(v) + 4}">${fmtValue(v, d.format2 || d.format, true)}</text>`;
+    for (const s of lines) {
+      const pts = s.values.map((v, i) => (typeof v === "number" ? `${X(i)},${Y2(v)}` : null)).filter(Boolean);
+      out += `<polyline points="${pts.join(" ")}" fill="none" stroke="${s.color}" stroke-width="2"/>`;
+      s.values.forEach((v, i) => { if (typeof v === "number") out += `<circle cx="${X(i)}" cy="${Y2(v)}" r="2.2" fill="${s.color}"><title>${esc(fmtCat(d.categories[i]))} · ${esc(s.name)}: ${esc(fmtValue(v, d.format2 || d.format))}</title></circle>`; });
     }
-  });
+  }
+  out += categoryLabels(d.categories, X, band, top + ph + 14, 120);
   return svg(w, h, out);
 }
 
 function barSvg(d, w, h) {
-  const [leg, lh] = legendSvg(d, w);
-  const { stacked, percent, totals, max } = stackInfo(d);
-  const left = Math.min(140, Math.max(50, w * 0.3)), top = 4 + lh, bottom = 18, pw = w - left - 10;
-  const n = d.categories.length, band = (h - top - bottom) / n, k = stacked ? 1 : d.series.length;
-  const bh = Math.max(1, (band * 0.7) / k);
-  let out = leg;
-  for (let i = 0; i <= 4; i++) {
-    const x = left + (pw * i) / 4;
-    out += `<line x1="${x}" x2="${x}" y1="${top}" y2="${h - bottom}" stroke="#eee"/><text x="${x}" y="${h - 4}" text-anchor="middle">${fmtValue((max * i) / 4, percent ? "0%" : d.format, true)}</text>`;
+  // horizontal bars: clustered / stacked / 100%, negatives to the left of zero
+  const series = d.series.map((s, i) => ({ ...s, color: colorOf(i) }));
+  const stacked = /^(barChart|hundredPercent)/.test(d.type);
+  const percent = /hundredPercent/.test(d.type);
+  const n = d.categories.length;
+  const pos = Array(n).fill(0), neg = Array(n).fill(0);
+  let lo = 0, hi = 0;
+  for (let i = 0; i < n; i++) {
+    for (const s of series) { const v = s.values[i] || 0; if (v >= 0) pos[i] += v; else neg[i] += v; if (!stacked) { hi = Math.max(hi, v); lo = Math.min(lo, v); } }
+    if (stacked) { hi = Math.max(hi, percent ? 1 : pos[i]); lo = Math.min(lo, percent ? (neg[i] ? -1 : 0) : neg[i]); }
   }
-  d.categories.forEach((c, i) => {
-    let acc = 0;
-    d.series.forEach((s, j) => {
-      let v = Math.max(0, s.values[i] || 0);
-      if (percent) v = totals[i] ? v / totals[i] : 0;
-      const bw = (pw * v) / max;
-      const y = top + band * i + band * 0.15 + (stacked ? 0 : bh * j);
-      const x = left + (stacked ? (pw * acc) / max : 0);
-      out += `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${PALETTE[j % PALETTE.length]}"><title>${esc(fmtCat(c))}: ${esc(fmtValue(s.values[i], d.format))}</title></rect>`;
-      acc += v;
+  const D = niceDomain(lo, hi);
+  const [leg, lh] = legendSvg(series, w);
+  const left = Math.min(w * 0.38, Math.max(40, ...d.categories.map((c) => textW(fmtCat(c)))) + 10);
+  const top = 4 + lh, bottom = 18, pw = Math.max(10, w - left - 12), ph = Math.max(10, h - top - bottom);
+  const X = (v) => left + (pw * (v - D.lo)) / (D.hi - D.lo);
+  const band = ph / n, k = stacked ? 1 : series.length;
+  const bh = Math.max(1, (band * 0.72) / k);
+  let out = leg;
+  for (const v of D.ticks) {
+    out += `<line x1="${X(v)}" x2="${X(v)}" y1="${top}" y2="${top + ph}" stroke="${v === 0 ? "#c8c6c4" : "#eee"}"/>`
+      + `<text x="${X(v)}" y="${h - 4}" text-anchor="middle">${fmtValue(v, percent ? "0%" : d.format, true)}</text>`;
+  }
+  for (let i = 0; i < n; i++) {
+    let right = 0, leftAcc = 0;
+    series.forEach((s, j) => {
+      let v = s.values[i];
+      if (typeof v !== "number") return;
+      if (percent) v = v / ((v >= 0 ? pos[i] : -neg[i]) || 1);
+      const base = stacked ? (v >= 0 ? right : leftAcc) : 0;
+      if (stacked) { if (v >= 0) right += v; else leftAcc += v; }
+      const x0 = X(base), x1 = X(base + v);
+      const y = top + band * i + band * 0.14 + (stacked ? 0 : bh * j);
+      out += `<rect x="${Math.min(x0, x1)}" y="${y}" width="${Math.max(0.5, Math.abs(x1 - x0))}" height="${bh}" fill="${s.color}">`
+        + `<title>${esc(fmtCat(d.categories[i]))} · ${esc(s.name)}: ${esc(fmtValue(s.values[i], d.format))}</title></rect>`;
     });
-    if (band >= 9) {
-      const chars = Math.floor(left / 6.2);
-      out += `<text x="${left - 5}" y="${top + band * i + band / 2 + 4}" text-anchor="end">${esc(fmtCat(c).slice(0, chars))}</text>`;
-    }
-  });
+    if (band >= 9) out += `<text x="${left - 6}" y="${top + band * i + band / 2 + 4}" text-anchor="end">${esc(clip(fmtCat(d.categories[i]), left - 10))}</text>`;
+  }
   return svg(w, h, out);
 }
 
 function lineSvg(d, w, h, area, stacked) {
-  const [leg, lh] = legendSvg(d, w);
+  const series = d.series.map((s, i) => ({ ...s, color: colorOf(i) }));
   const n = d.categories.length;
   const sums = Array(n).fill(0);
-  const stackedVals = d.series.map((s) => s.values.map((v, i) => (stacked ? (sums[i] += v || 0) : v)));
-  const all = stackedVals.flat().filter((v) => typeof v === "number");
-  const min = Math.min(0, ...all), max = niceMax(Math.max(...all, 0));
-  const left = 44, bottom = 30, top = 6 + lh, ph = h - top - bottom, pw = w - left - 8;
+  const vals = series.map((s) => s.values.map((v, i) => (stacked ? (sums[i] += v || 0) : v)));
+  const all = vals.flat().filter((v) => typeof v === "number");
+  const D = niceDomain(Math.min(...all, 0), Math.max(...all, 0));
+  const [leg, lh] = legendSvg(series, w);
+  const left = Math.max(30, ...D.ticks.map((v) => textW(fmtValue(v, d.format, true)))) + 8;
+  const top = 6 + lh, bottom = 20, ph = Math.max(10, h - top - bottom), pw = Math.max(10, w - left - 10);
   const X = (i) => left + (n === 1 ? pw / 2 : (pw * i) / (n - 1));
-  const Y = (v) => top + ph - (ph * (v - min)) / (max - min || 1);
+  const Y = (v) => top + ph - (ph * (v - D.lo)) / (D.hi - D.lo);
   let out = leg;
-  for (let i = 0; i <= 4; i++) {
-    const v = min + ((max - min) * i) / 4;
-    out += `<line x1="${left}" x2="${w - 4}" y1="${Y(v)}" y2="${Y(v)}" stroke="#eee"/><text x="${left - 4}" y="${Y(v) + 4}" text-anchor="end">${fmtValue(v, d.format, true)}</text>`;
+  for (const v of D.ticks) {
+    out += `<line x1="${left}" x2="${left + pw}" y1="${Y(v)}" y2="${Y(v)}" stroke="${v === 0 ? "#c8c6c4" : "#eee"}"/>`
+      + `<text x="${left - 5}" y="${Y(v) + 4}" text-anchor="end">${fmtValue(v, d.format, true)}</text>`;
   }
-  stackedVals.forEach((vals, j) => {
-    const pts = vals.map((v, i) => (typeof v === "number" ? `${X(i)},${Y(v)}` : null)).filter(Boolean);
+  vals.forEach((vs, j) => {
+    const pts = vs.map((v, i) => (typeof v === "number" ? `${X(i)},${Y(v)}` : null)).filter(Boolean);
     if (!pts.length) return;
-    if (area) {
-      out += `<polygon points="${X(0)},${Y(Math.max(min, 0))} ${pts.join(" ")} ${X(n - 1)},${Y(Math.max(min, 0))}" fill="${PALETTE[j % PALETTE.length]}" opacity=".35"/>`;
-    }
-    out += `<polyline points="${pts.join(" ")}" fill="none" stroke="${PALETTE[j % PALETTE.length]}" stroke-width="2"/>`;
+    if (area) out += `<polygon points="${X(0)},${Y(0)} ${pts.join(" ")} ${X(n - 1)},${Y(0)}" fill="${series[j].color}" opacity=".3"/>`;
+    out += `<polyline points="${pts.join(" ")}" fill="none" stroke="${series[j].color}" stroke-width="2"/>`;
   });
-  const every = Math.ceil(n / Math.max(1, Math.floor(pw / 70)));
-  d.categories.forEach((c, i) => {
-    if (i % every === 0) out += `<text x="${X(i)}" y="${h - bottom + 14}" text-anchor="middle">${esc(fmtCat(c).slice(0, 12))}</text>`;
-  });
+  out += categoryLabels(d.categories, X, n > 1 ? pw / (n - 1) : pw, top + ph + 14, 110);
   return svg(w, h, out);
 }
 
@@ -780,21 +856,37 @@ function startDrag(e, v, node) {
   if (S.painter !== undefined && S.painter !== null) { e.preventDefault(); paintOnto(v.index); return; }
   e.preventDefault();
   if (S.selected !== v.index) select(v.index);
-  const resizing = e.target.classList.contains("handle");
+  const dir = e.target.dataset && e.target.dataset.dir;  // a resize handle: n, s, e, w or a corner
   const start = { x: e.clientX, y: e.clientY, l: v.x, t: v.y, w: v.width, h: v.height };
   const pg = currentPage();
-  let moved = false;
+  let moved = false, frame = 0;
   S.dragging = true;
   node.setPointerCapture(e.pointerId);
+  const body = node.querySelector(".vbody");
+  const redraw = () => {
+    // redraw from the data already fetched, at the new size (charts would stretch otherwise)
+    frame = 0;
+    const d = S.data[dataKey(v)];
+    if (d && body && S.live) drawData(body, v, d);
+  };
   const onMove = (ev) => {
     const dx = (ev.clientX - start.x) / S.scale, dy = (ev.clientY - start.y) / S.scale;
     if (Math.abs(dx) + Math.abs(dy) > 2) moved = true;
-    if (resizing) {
-      v.width = Math.max(40, Math.min(pg.width - v.x, snap(start.w + dx)));
-      v.height = Math.max(30, snap(start.h + dy));
+    if (!moved) return;
+    const g = ev.altKey ? (n) => Math.round(n) : snap;  // Alt: no grid
+    if (dir) {
+      let { l, t, w, h } = start;
+      if (dir.includes("e")) w = Math.max(40, g(start.l + start.w + dx) - start.l);
+      if (dir.includes("s")) h = Math.max(30, g(start.t + start.h + dy) - start.t);
+      if (dir.includes("w")) { l = Math.min(g(start.l + dx), start.l + start.w - 40); w = start.l + start.w - l; }
+      if (dir.includes("n")) { t = Math.min(g(start.t + dy), start.t + start.h - 30); h = start.t + start.h - t; }
+      l = Math.max(0, l); t = Math.max(0, t);
+      w = Math.min(w, pg.width - l);
+      Object.assign(v, { x: l, y: t, width: w, height: h });
+      if (!frame) frame = requestAnimationFrame(redraw);
     } else {
-      v.x = Math.max(0, Math.min(pg.width - v.width, snap(start.l + dx)));
-      v.y = Math.max(0, snap(start.t + dy));
+      v.x = Math.max(0, Math.min(pg.width - v.width, g(start.l + dx)));
+      v.y = Math.max(0, g(start.t + dy));
     }
     Object.assign(node.style, { left: v.x + "px", top: v.y + "px", width: v.width + "px", height: v.height + "px" });
     updateBadge(v);
@@ -804,15 +896,40 @@ function startDrag(e, v, node) {
     node.removeEventListener("pointerup", onUp);
     S.dragging = false;
     if (!moved) return;
-    try {
-      await api("/api/visual/move", { alias: S.alias, page: S.page, index: v.index,
-        box: { x: v.x, y: v.y, width: v.width, height: v.height } });
-      if (resizing) delete S.data[dataKey(v)];
-      await refreshState();
-    } catch (err) { toast(err.message); await refreshState(); }
+    await saveBox(v);
   };
   node.addEventListener("pointermove", onMove);
   node.addEventListener("pointerup", onUp);
+}
+
+async function saveBox(v) {
+  try {
+    await api("/api/visual/move", { alias: S.alias, page: S.page, index: v.index,
+      box: { x: v.x, y: v.y, width: v.width, height: v.height } });
+    await refreshState();
+  } catch (err) { toast(err.message); await refreshState(); }
+}
+
+// Arrow keys nudge the selected visual (Shift: 10 px); with Alt they resize it.
+let nudgeTimer = null;
+function nudge(e) {
+  const pg = currentPage();
+  const v = pg && pg.visuals.find((x) => x.index === S.selected);
+  if (!v) return false;
+  const step = e.shiftKey ? 10 : 1;
+  const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+  if (!d) return false;
+  if (e.altKey) { v.width = Math.max(40, Math.min(pg.width - v.x, v.width + d[0])); v.height = Math.max(30, v.height + d[1]); }
+  else { v.x = Math.max(0, Math.min(pg.width - v.width, v.x + d[0])); v.y = Math.max(0, v.y + d[1]); }
+  const node = $(`#page .visual[data-index="${v.index}"]`);
+  if (node) {
+    Object.assign(node.style, { left: v.x + "px", top: v.y + "px", width: v.width + "px", height: v.height + "px" });
+    if (e.altKey) { const data = S.data[dataKey(v)]; const body = node.querySelector(".vbody"); if (data && body && S.live) drawData(body, v, data); }
+  }
+  updateBadge(v);
+  clearTimeout(nudgeTimer);
+  nudgeTimer = setTimeout(() => saveBox(v), 400);  // one save after the keys stop
+  return true;
 }
 
 async function deleteVisual(index) {
@@ -830,6 +947,7 @@ document.addEventListener("keydown", (e) => {
   const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName) || !$("#modal").hidden;
   if (typing) return;
   if ((e.key === "Delete" || e.key === "Backspace") && S.selected !== null) { e.preventDefault(); deleteVisual(S.selected); }
+  if (e.key.startsWith("Arrow") && S.selected !== null && nudge(e)) e.preventDefault();
   if (e.key === "Escape") { if (S.painter !== null && S.painter !== undefined) stopPainter(); else select(null); }
 });
 $("#canvas-scroll").addEventListener("pointerdown", (e) => {
@@ -1350,6 +1468,88 @@ function aiNote(text) {
   n.querySelector("p").textContent = text;
 }
 
+/* Markdown for assistant replies: a small, safe subset. Everything is escaped
+   first; only the formatting below is turned into elements, and links must be
+   http(s). Covers what models write: headings, lists, tables, quotes, code. */
+
+function mdInline(text) {
+  let t = esc(text);
+  const codes = [];
+  t = t.replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
+  t = t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/__([^_]+)__/g, "<strong>$1</strong>");
+  t = t.replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, "$1<em>$2</em>").replace(/(^|[^_\w])_([^_\s][^_]*?)_(?!\w)/g, "$1<em>$2</em>");
+  t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)"]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
+}
+
+function mdElement(src) {
+  const root = el("div", { class: "md" });
+  const lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
+  let i = 0;
+  const isTableSep = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
+  const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = /^\s*```\s*([\w+-]*)\s*$/.exec(line);
+    if (fence) {
+      const code = [];
+      i++;
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) code.push(lines[i++]);
+      i++;
+      const text = code.join("\n");
+      const copy = el("button", { class: "copy", title: "Copy", onclick: async () => {
+        try { await navigator.clipboard.writeText(text); copy.textContent = "Copied"; } catch { copy.textContent = "Select and copy"; }
+        setTimeout(() => (copy.textContent = "Copy"), 1500);
+      } }, "Copy");
+      root.append(el("div", { class: "code" }, el("div", { class: "code-head" }, el("span", {}, fence[1] || "code"), copy),
+        el("pre", {}, el("code", {}, text))));
+      continue;
+    }
+    if (!line.trim()) { i++; continue; }
+    const h = /^(#{1,4})\s+(.*)$/.exec(line);
+    if (h) { root.append(el(`h${Math.min(6, h[1].length + 3)}`, { html: mdInline(h[2]) })); i++; continue; }
+    if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const head = cells(line);
+      i += 2;
+      const body = [];
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) body.push(cells(lines[i++]));
+      const num = head.map((_, c) => body.length > 0 && body.every((r) => /^[-+]?[\d\s.,%]+$/.test(r[c] || "")));
+      root.append(el("div", { class: "table-wrap" }, el("table", {},
+        el("thead", {}, el("tr", {}, head.map((c, k) => el("th", { class: num[k] ? "n" : "", html: mdInline(c) })))),
+        el("tbody", {}, body.map((r) => el("tr", {}, head.map((_, k) => el("td", { class: num[k] ? "n" : "", html: mdInline(r[k] || "") }))))))));
+      continue;
+    }
+    if (/^\s*>/.test(line)) {
+      const q = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, ""));
+      root.append(el("blockquote", {}, mdElement(q.join("\n"))));
+      continue;
+    }
+    const li = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    if (li) {
+      const ordered = /\d/.test(li[2]);
+      const list = el(ordered ? "ol" : "ul");
+      while (i < lines.length) {
+        const m = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(lines[i]);
+        if (!m || /\d/.test(m[2]) !== ordered) break;
+        const item = el("li", { html: mdInline(m[3]) });
+        i++;
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*+]|\d+[.)])\s/.test(lines[i])) {
+          item.innerHTML += " " + mdInline(lines[i++].trim());
+        }
+        list.append(item);
+      }
+      root.append(list);
+      continue;
+    }
+    const para = [];
+    while (i < lines.length && lines[i].trim() && !/^\s*(```|#{1,4}\s|>|([-*+]|\d+[.)])\s)/.test(lines[i])
+           && !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))) para.push(lines[i++]);
+    root.append(el("p", { html: para.map(mdInline).join("<br>") }));
+  }
+  return root;
+}
+
 const AI_STEP = {
   search_knowledge: "Searched the knowledge bases", pbix_list_fields: "Read the model's fields",
   pbix_validate_dax: "Checked DAX", pbix_add_measure: "Added a measure", pbix_update_measure: "Changed a measure",
@@ -1366,7 +1566,7 @@ function renderAiLog(state) {
   if (keep) log.append(keep);
   for (const e of state.log) {
     if (e.role === "user") log.append(el("div", { class: "ai-msg ai-user" }, e.text));
-    else if (e.role === "assistant") log.append(el("div", { class: "ai-msg ai-assistant" }, e.text));
+    else if (e.role === "assistant") log.append(el("div", { class: "ai-msg ai-assistant" }, mdElement(e.text)));
     else if (e.role === "knowledge") log.append(el("div", { class: "ai-knowledge" }, "Knowledge: " + e.text));
     else if (e.role === "note") log.append(el("div", { class: "ai-note" }, e.text));
     else if (e.role === "tool") {

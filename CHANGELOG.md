@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — PBIX Studio 0.1.9 (tag `studio-v0.1.9`): chart rendering, resizing, Markdown in the assistant
+
+**Charts**
+- **Negative values** draw below a zero line. Columns and bars clamped them to zero, so a negative month-on-month change showed nothing.
+- **Sort order:** charts follow the visual's own sort (`prototypeQuery.OrderBy`, category or measure, either direction). Without one, they use Power BI's default.
+- **Combo charts** draw their `Y2` measures as a line on a second axis. They were plain columns, which flattened a % series to zero.
+- **Axes and legends:**
+  - Axis ranges round on both ends.
+  - Legends measure their text and wrap instead of overlapping.
+  - Long labels are shortened with an ellipsis.
+- **Matrix headers:** a matrix with one measure shows the column values alone ("2024", not "2024 · Total").
+
+**Resizing**
+- Eight handles (edges and corners), snapping to the 10 px grid; hold Alt for free placement.
+- Charts redraw at the new size while dragging.
+- Arrow keys nudge the selected visual (Shift: 10 px), and Alt+arrows resize it.
+
+**Data cache**
+- Moving, resizing or formatting a visual reuses its data. The client cache is now keyed on the visual's fields, sort, report filters and model version, where before it used the layout file's version, so every move refetched every visual on the page.
+
+**Assistant**
+- Replies render Markdown: headings, lists, quotes, tables with right-aligned numbers, inline code, bold and italic, and code blocks with Copy.
+- Everything is escaped first, and links must be http(s).
+
 ### Fixed — PBIX Studio 0.1.8 (tag `studio-v0.1.8`): the app window did not open on some PCs
 
 - **Symptom:** "Failed to resolve Python.Runtime.Loader.Initialize from …\Python.Runtime.dll" at startup.

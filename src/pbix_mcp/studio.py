@@ -111,6 +111,18 @@ def parse_select(sel: dict, froms: dict[str, str]) -> dict | None:
     return None
 
 
+def visual_sort(single_visual: dict) -> list[dict]:
+    """The visual's own sort (prototypeQuery.OrderBy): fields with "asc" / "desc"."""
+    proto = single_visual.get("prototypeQuery") or {}
+    froms = {f.get("Name"): f.get("Entity") for f in proto.get("From", [])}
+    out = []
+    for item in proto.get("OrderBy") or []:
+        fld = parse_select(item.get("Expression") or {}, froms)
+        if fld:
+            out.append({**fld, "dir": "asc" if item.get("Direction") == 1 else "desc"})
+    return out
+
+
 def field_label(fld: dict) -> str:
     """Human label for a parsed field."""
     if fld["kind"] == "measure":
@@ -178,6 +190,7 @@ def describe_visual(container: dict, index: int, theme: dict | None = None) -> d
         "width": container.get("width", 0), "height": container.get("height", 0),
         "z": container.get("z", 0), "title": _title(single), "fields": fields, "text": text,
         "paragraphs": paragraphs, "references": _reference_labels(single) if vtype == "cardVisual" else [],
+        "sort": visual_sort(single),
         "renderable": vtype in CHART_TYPES | CARD_TYPES | {"tableEx", "table", "pivotTable", "matrix", "slicer", "textbox"},
         **(_styles(theme, vtype, single) if theme is not None else {}),
     }
@@ -554,6 +567,15 @@ class Studio:
                                       for d, _, fs in os.walk(path) for f in fs), default=0)))
         return "-".join(parts)
 
+    def model_version(self, alias: str) -> str:
+        """Changes only when the model does (measures, tables, data): what visual values depend on."""
+        path = os.path.join(self._info(alias)["work_dir"], "DataModel")
+        try:
+            st = os.stat(path)
+            return f"{st.st_mtime_ns}:{st.st_size}"
+        except OSError:
+            return ""
+
     def state(self, alias: str) -> dict:
         info = self._info(alias)
         layout = _srv()._get_layout(info["work_dir"]) or {}
@@ -582,7 +604,8 @@ class Studio:
         return {
             "alias": alias, "path": os.path.realpath(info["path"]),
             "file": os.path.realpath(info["path"]) if self.desktop else os.path.relpath(info["path"], self.workspace),
-            "modified": bool(info.get("modified")), "version": self.version(alias), "pages": pages,
+            "modified": bool(info.get("modified")), "version": self.version(alias),
+            "model_version": self.model_version(alias), "pages": pages,
             "report_filters": authoring.active_report_filters(layout), "unapplied_filters": skipped,
             "theme": {"dataColors": theme.get("dataColors"), "textClasses": theme.get("textClasses"),
                       "name": theme.get("name", ""), "good": theme.get("good"), "bad": theme.get("bad"),
@@ -1043,7 +1066,8 @@ class Studio:
             for cv in col_vals:
                 for f in value_fields:
                     label = f["label"].strip("[]")
-                    columns.append(label if cv is None else f"{cv} · {label}")
+                    # one measure: the column value alone is the header, as in Power BI
+                    columns.append(label if cv is None else str(cv) if len(value_fields) == 1 else f"{cv} · {label}")
             grid = [[k] + [v for cv in col_vals for v in (cells.get(k, {}).get(cv) or [None] * len(measure_names))]
                     for k in row_keys]
             return {"kind": "table", "groups": 1, "columns": [rows_f[0]["name"]] + columns,
@@ -1061,40 +1085,84 @@ class Studio:
         cat_name = cat_f[0]["name"]
         series: list[dict] = []
         categories: list = []
+        # Combo charts: "Y" measures are columns, "Y2" measures a line on a second axis.
+        combo = vtype in ("lineClusteredColumnComboChart", "lineStackedColumnComboChart")
+        on_y2 = [combo and f.get("role") == "Y2" for f in value_fields]
         if series_f:
             ser_ref = self._column_ref(ctx, series_f[0])
+            main = next((m for m, y2 in zip(measure_names, on_y2) if not y2), measure_names[0])
             per: dict = {}
             for sv in [v for v in self._distinct(ctx, ser_ref, MAX_SERIES + 1) if v is not None][:MAX_SERIES]:
                 flt = {**filters, ser_ref: [sv]}
-                by_cat = {r["key"].get(cat_name): r["values"].get(measure_names[0])
-                           for r in self._grouped(alias, measure_names[:1], cat_ref, flt)}
+                by_cat = {r["key"].get(cat_name): r["values"].get(main)
+                           for r in self._grouped(alias, [main], cat_ref, flt)}
                 per[sv] = by_cat
                 for k, v in by_cat.items():
                     if v is not None and k not in categories:
                         categories.append(k)
             series = [{"name": str(sv), "values": [vals.get(k) for k in categories]} for sv, vals in per.items()]
+            lines = [(f, m) for f, m, y2 in zip(value_fields, measure_names, on_y2) if y2]
+            if lines:
+                by_key = {r["key"].get(cat_name): r["values"]
+                          for r in self._grouped(alias, [m for _, m in lines], cat_ref, filters)}
+                series += [{"name": f["label"].strip("[]"), "axis": "y2",
+                            "values": [(by_key.get(k) or {}).get(m) for k in categories]} for f, m in lines]
         else:
             rows = [r for r in self._grouped(alias, measure_names, cat_ref, filters)
                     if any(r["values"].get(m) is not None for m in measure_names)]
             categories = [r["key"].get(cat_name) for r in rows]
-            series = [{"name": f["label"].strip("[]"), "values": [r["values"].get(m) for r in rows]}
-                      for f, m in zip(value_fields, measure_names)]
+            series = [{"name": f["label"].strip("[]"), "values": [r["values"].get(m) for r in rows],
+                       **({"axis": "y2"} if y2 else {})}
+                      for f, m, y2 in zip(value_fields, measure_names, on_y2)]
 
-        cat_type = idx.columns.get(cat_f[0]["table"].lower(), {}).get(cat_name.lower(), ("", ""))[1]
-        order = list(range(len(categories)))
-        if cat_type in ("DateTime", "Int64", "Double", "Decimal") or vtype in ("lineChart", "areaChart",
-                                                                               "stackedAreaChart"):
-            order.sort(key=lambda i: (categories[i] is None, str(categories[i])
-                                      if not isinstance(categories[i], (int, float)) else "",
-                                      categories[i] if isinstance(categories[i], (int, float)) else 0))
-        elif series:
-            first = series[0]["values"]
-            order.sort(key=lambda i: -(first[i] or 0) if isinstance(first[i], (int, float)) else 0)
+        order = self._chart_order(vis, vtype, idx, cat_f[0], categories, series, value_fields)
         truncated = len(order) > MAX_CATEGORIES
         order = order[:MAX_CATEGORIES]
+        y2_fields = [f for f, y2 in zip(value_fields, on_y2) if y2]
         return {"kind": "chart", "type": vtype, "categories": [categories[i] for i in order],
                 "series": [{**s, "values": [s["values"][i] for i in order]} for s in series],
-                "format": fmt(value_fields[0]), "truncated": truncated}
+                "format": fmt(next((f for f, y2 in zip(value_fields, on_y2) if not y2), value_fields[0])),
+                "format2": fmt(y2_fields[0]) if y2_fields else "", "truncated": truncated}
+
+    @staticmethod
+    def _chart_order(vis: dict, vtype: str, idx, cat_field: dict, categories: list, series: list,
+                     value_fields: list) -> list[int]:
+        """Category order: the visual's own OrderBy when it has one, else Power BI's default."""
+        def by_category(i: int):
+            c = categories[i]
+            return (c is None, 0 if isinstance(c, (int, float)) else 1,
+                    c if isinstance(c, (int, float)) else str(c))
+
+        def by_value(values: list):
+            return lambda i: (values[i] is None, -(values[i] or 0) if isinstance(values[i], (int, float)) else 0)
+
+        order = list(range(len(categories)))
+        spec = (vis.get("sort") or [None])[0]
+        if spec:
+            same = lambda f: f.get("name") == spec.get("name") and (  # noqa: E731
+                f.get("kind") == spec.get("kind") or {f.get("kind"), spec.get("kind")} <= {"column", "level"})
+            if same(cat_field):
+                order.sort(key=by_category, reverse=spec["dir"] == "desc")
+                if spec["dir"] == "desc":  # keep blanks last either way
+                    order.sort(key=lambda i: categories[i] is None)
+                return order
+            for k, f in enumerate(value_fields):
+                if same(f) and k < len(series):
+                    # with a legend, Power BI sorts by the measure's total over the series
+                    vals = ([sum(v or 0 for v in col) for col in zip(*(s["values"] for s in series))]
+                            if len(series) > len(value_fields) else series[k]["values"])
+                    key = by_value(vals)
+                    order.sort(key=key)
+                    if spec["dir"] == "asc":
+                        order.sort(key=lambda i: (vals[i] is None, vals[i] if isinstance(vals[i], (int, float)) else 0))
+                    return order
+        cat_type = idx.columns.get(cat_field["table"].lower(), {}).get(cat_field["name"].lower(), ("", ""))[1]
+        if cat_type in ("DateTime", "Int64", "Double", "Decimal") or vtype in (
+                "lineChart", "areaChart", "stackedAreaChart") or cat_field.get("kind") == "level":
+            order.sort(key=by_category)
+        elif series:
+            order.sort(key=by_value(series[0]["values"]))
+        return order
 
 
 # ---------------------------------------------------------------------------

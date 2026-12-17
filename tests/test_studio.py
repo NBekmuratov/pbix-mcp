@@ -99,7 +99,7 @@ def test_card_chart_table_slicer_data(client):
     matrix = _add(client, alias, chart="matrix", category="Region[Name]", legend="Sales[Product]",
                   values=["[Total]"])
     grid = _data(client, alias, matrix)
-    assert grid["columns"] == ["Name", "A · Total", "B · Total"]
+    assert grid["columns"] == ["Name", "A", "B"]
     assert ["North", 10.0, 5.0] in grid["rows"]
 
     slicer = _add(client, alias, chart="slicer", category="Sales[Product]")
@@ -240,3 +240,33 @@ def test_save_keeps_the_loaded_model(client):
     r = client.post("/api/save", json={"alias": alias, "file": "copy.pbix", "overwrite": True})
     assert r.status_code == 200, r.text
     assert server._dax_cache.get(alias) is ctx
+
+
+def test_chart_order_follows_the_visual_sort():
+    from types import SimpleNamespace
+
+    from pbix_mcp.studio import Studio, visual_sort
+
+    idx = SimpleNamespace(columns={"d": {"month": ("Month", "String")}})
+    cat = {"kind": "column", "table": "D", "name": "Month"}
+    meas = {"kind": "measure", "table": "M", "name": "Total"}
+    cats = ["2024-02", "2024-01", None, "2024-03"]
+    series = [{"name": "Total", "values": [5, 9, None, 1]}]
+
+    def order(sort):
+        return [cats[i] for i in Studio._chart_order({"sort": sort}, "columnChart", idx, cat, cats, series, [meas])]
+
+    # stored sort on the category, both directions; blanks stay last
+    assert order([{**cat, "dir": "asc"}]) == ["2024-01", "2024-02", "2024-03", None]
+    assert order([{**cat, "dir": "desc"}]) == ["2024-03", "2024-02", "2024-01", None]
+    # stored sort on the measure
+    assert order([{**meas, "dir": "desc"}]) == ["2024-01", "2024-02", "2024-03", None]
+    assert order([{**meas, "dir": "asc"}]) == ["2024-03", "2024-02", "2024-01", None]
+    # no stored sort: a column chart sorts by value, a line chart by its axis
+    assert order([]) == ["2024-01", "2024-02", "2024-03", None]
+    line = Studio._chart_order({"sort": []}, "lineChart", idx, cat, cats, series, [meas])
+    assert [cats[i] for i in line] == ["2024-01", "2024-02", "2024-03", None]
+    # OrderBy is read from the prototype query, with its source aliases resolved
+    single = {"prototypeQuery": {"From": [{"Name": "d", "Entity": "D"}], "OrderBy": [
+        {"Direction": 1, "Expression": {"Column": {"Expression": {"SourceRef": {"Source": "d"}}, "Property": "Month"}}}]}}
+    assert visual_sort(single) == [{**cat, "dir": "asc"}]
