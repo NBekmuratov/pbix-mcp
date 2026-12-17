@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — PBIX Studio 0.1.3 (tag `studio-v0.1.3`): the canvas looks like the report
+
+Checked page by page against a real Report Server report.
+
+- **Theme.** Studio read only one theme file and failed to parse it, so every report got Power BI's default palette. It now layers the custom theme over the base theme, as Power BI does (`pbix_mcp.studio_style`). That gives the report's data colors, text classes and visual styles, and the page background, including a page's own override (theme color references such as "background, 10% darker" are resolved).
+- **Visual containers.** Background, border with radius, and drop shadow come from the theme and the visual's own formatting.
+- **Titles.**
+  - Font size is in points (14 pt is 18.7 px; it was a fixed 14 px). Font, color, bold, alignment, background and wrap are applied.
+  - Without explicit text, the title is generated from the fields, the way Power BI does it ("Revenue by Region").
+  - Cards, tables, matrices and slicers have no title unless the report turns one on.
+- **Text boxes** keep their paragraphs and run styles (size, weight, color, font, alignment, links). Before, they were flattened to plain 14 px text.
+- **Slicers** draw by mode: dropdown (All / value / Multiple selections), between with its slider, before and after, list with check boxes or radio buttons (single select), and horizontal tiles. Each has a header styled from the report.
+- **Built-in KPI visual.** The indicator at the latest trend point, colored with the theme's good and bad colors against the goal, "Goal: X (±n%)", and the trend as an area. Before, it was drawn as a multi-row card.
+- **Tables and matrices** leave blank cells empty (they showed "(Blank)") and print row-header numbers such as years without grouping (2007, not 2,007).
+- **Custom visuals** are labelled with their package's display name, such as "Card with States by OKVIZ".
+
 ### Fixed — PBIX Studio 0.1.2 (tag `studio-v0.1.2`)
 
 - **Visuals that could not be clicked.**

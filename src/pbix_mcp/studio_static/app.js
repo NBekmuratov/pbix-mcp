@@ -234,6 +234,10 @@ function renderPage() {
   page.style.width = pg.width + "px";
   page.style.height = pg.height + "px";
   page.style.transform = `scale(${S.scale})`;
+  const ps = pg.style || {};
+  page.style.background = ps.transparency >= 100 ? "#FFFFFF" : rgba(ps.background || "#FFFFFF", ps.transparency || 0);
+  const label = S.state.theme && S.state.theme.textClasses && S.state.theme.textClasses.label;
+  page.style.fontFamily = label ? cssFont(label.fontFace) : "";
   page.style.marginBottom = `${pg.height * (S.scale - 1)}px`;
   page.style.marginRight = `${pg.width * (S.scale - 1)}px`;
   // Like Power BI: visuals the report hides (bookmark targets) are not drawn
@@ -260,7 +264,9 @@ function visualElement(v, order) {
       + (v.type === "group" ? " is-group" : ""), "data-index": v.index,
     style: `left:${v.x}px;top:${v.y}px;width:${v.width}px;height:${v.height}px;z-index:${order + 1}`,
   });
-  if (v.title) node.append(el("div", { class: "vtitle" }, v.title));
+  applyContainer(node, v);
+  const title = titleElement(v);
+  if (title) node.append(title);
   const body = el("div", { class: "vbody" });
   node.append(body, el("div", { class: "handle" }));
   fillBody(body, v);
@@ -268,16 +274,86 @@ function visualElement(v, order) {
   return node;
 }
 
+/* ---------------- report styling (theme + the visual's own formatting) ---------------- */
+
+const PT = 4 / 3; // Power BI font sizes are points; the canvas is CSS pixels
+function rgba(hex, transparency) {
+  const m = /^#?([0-9a-f]{6})/i.exec(hex || "");
+  if (!m) return hex || "transparent";
+  const n = parseInt(m[1], 16), a = 1 - Math.min(100, Math.max(0, transparency || 0)) / 100;
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
+}
+function cssFont(face) {
+  const f = String(face || "Segoe UI");
+  return f.includes(",") ? f : `'${f}', 'Segoe UI', sans-serif`;
+}
+function applyContainer(node, v) {
+  const st = v.style;
+  if (!st) return;
+  const bg = st.background, b = st.border;
+  node.style.background = bg.show ? rgba(bg.color, bg.transparency) : "transparent";
+  node.style.borderRadius = b.radius ? `${b.radius}px` : "";
+  if (b.show) node.style.setProperty("--vborder", `${Math.max(1, b.width)}px solid ${b.color}`);
+  if (st.shadow) node.classList.add("shadow");
+  node.style.fontFamily = st.label.fontFamily;
+}
+function autoTitle(v) {
+  // Power BI names fields without their table: "Revenue and Quantity by Region"
+  const name = (f) => { const m = /\[([^\]]*)\]$/.exec(f.label); return m ? m[1] : f.label; };
+  const isValue = (f) => f.kind === "measure" || /^(Values|Y|Indicator|Data)$/.test(f.role);
+  const vals = v.fields.filter(isValue).map(name);
+  const cats = v.fields.filter((f) => !isValue(f) && f.role !== "Tooltips").map(name);
+  const join = (a) => (a.length > 1 ? a.slice(0, -1).join(", ") + " and " + a[a.length - 1] : a[0] || "");
+  return vals.length ? join(vals) + (cats.length ? " by " + join(cats) : "") : join(cats);
+}
+function titleElement(v) {
+  const t = v.style ? v.style.title : null;
+  const text = t ? (t.text ?? v.title ?? "") || (t.show ? autoTitle(v) : "") : v.title;
+  if (!text || (t && !t.show)) return null;
+  const node = el("div", { class: "vtitle" }, text);
+  if (t) {
+    Object.assign(node.style, {
+      fontSize: `${t.fontSize * PT}px`, fontFamily: t.fontFamily, color: t.color,
+      fontWeight: t.bold ? "700" : "", fontStyle: t.italic ? "italic" : "",
+      textAlign: t.alignment === "center" ? "center" : t.alignment === "right" ? "right" : "left",
+      background: t.background || "", whiteSpace: t.wrap ? "normal" : "nowrap",
+    });
+  }
+  return node;
+}
+
+function textboxElement(v) {
+  // Paragraphs and runs with their own styles, as the report stores them (sizes in points).
+  if (!v.paragraphs || !v.paragraphs.length) return el("div", { class: "textbox" }, v.text || "");
+  const box = el("div", { class: "textbox rich" });
+  for (const p of v.paragraphs) {
+    const para = el("div", { style: `text-align:${p.align || "left"}` });
+    if (!p.runs.length || p.runs.every((r) => !r.text)) para.append(el("br"));
+    for (const r of p.runs) {
+      const st = r.style || {}, size = parseFloat(st.fontSize);
+      const css = [
+        isFinite(size) ? `font-size:${(/px$/.test(st.fontSize) ? size : size * PT)}px` : "",
+        st.fontWeight ? `font-weight:${st.fontWeight}` : "", st.fontStyle ? `font-style:${st.fontStyle}` : "",
+        st.color ? `color:${st.color}` : "", st.fontFamily ? `font-family:${cssFont(st.fontFamily)}` : "",
+        st.textDecoration ? `text-decoration:${st.textDecoration}` : "",
+      ].filter(Boolean).join(";");
+      para.append(el(r.url ? "a" : "span", { style: css, ...(r.url ? { href: r.url, target: "_blank" } : {}) }, r.text));
+    }
+    box.append(para);
+  }
+  return box;
+}
+
 function wireframe(v) {
   const box = el("div", { class: "placeholder" });
-  const lines = [prettyType(v.type), ...v.fields.map((f) => f.label)];
+  const lines = [v.display_type || prettyType(v.type), ...v.fields.map((f) => f.label)];
   box.innerHTML = lines.map((l, i) => (i ? `<div>${esc(l)}</div>` : `<b>${esc(l)}</b>`)).join("");
   return box;
 }
 
 function fillBody(body, v) {
   body.innerHTML = "";
-  if (v.type === "textbox") { body.append(el("div", { class: "textbox" }, v.text || "")); return; }
+  if (v.type === "textbox") { body.append(textboxElement(v)); return; }
   if (!v.renderable || !S.live) { body.append(wireframe(v)); return; }
   const cached = S.data[dataKey(v)];
   if (cached) { drawData(body, v, cached); return; }
@@ -322,12 +398,14 @@ async function pumpQueue() {
 
 function drawData(body, v, d) {
   body.innerHTML = "";
-  const w = Math.max(40, v.width - 16), h = Math.max(30, v.height - (v.title ? 34 : 8));
+  // the body is laid out below a title of any size; the page's own scale does not change client sizes
+  const w = Math.max(40, (body.clientWidth || v.width) - 16), h = Math.max(30, (body.clientHeight || v.height) - 8);
   switch (d.kind) {
     case "card": return drawCard(body, v, d);
     case "chart": return drawChart(body, d, w, h);
     case "table": return drawTable(body, d);
-    case "slicer": return drawSlicer(body, d);
+    case "slicer": return drawSlicer(body, v, d);
+    case "kpi": return drawKpi(body, v, d, w, h);
     case "placeholder": return body.append(wireframe(v));
     case "textbox": return;
     default: body.append(el("div", { class: "msg" }, d.text || "No data."));
@@ -344,19 +422,49 @@ function drawCard(body, v, d) {
     return body.append(box);
   }
   const it = d.items[0];
-  const size = Math.max(14, Math.min(44, v.height / 3.2, v.width / 7));
+  const th = (S.state && S.state.theme) || {};
+  const callout = ((th.textClasses && th.textClasses.callout && th.textClasses.callout.fontSize) || 27) * PT;
+  const size = Math.max(14, Math.min(callout, v.height / 2.8, v.width / 6.5));
   body.append(el("div", { class: "card-wrap" },
     el("div", { class: "card-value", style: `font-size:${size}px` }, fmtValue(it.value, it.format, true) || "(Blank)"),
     el("div", { class: "card-label" }, it.label)));
 }
 
 function drawTable(body, d) {
+  // Power BI leaves blank cells empty and prints row-header numbers (years, codes) without grouping.
+  const groups = d.groups ?? 0;
   const numeric = d.columns.map((_, i) => d.rows.some((r) => typeof r[i] === "number"));
-  const head = el("tr", {}, d.columns.map((c) => el("th", {}, c)));
-  const rows = d.rows.map((r) => el("tr", {}, r.map((c, i) =>
-    el("td", { class: numeric[i] ? "num" : "" }, numeric[i] ? fmtValue(c, d.formats[i]) : fmtCat(c)))));
+  const cell = (c, i) => (c === null || c === undefined ? "" : i < groups ? fmtCat(c) : numeric[i] ? fmtValue(c, d.formats[i]) : fmtCat(c));
+  const head = el("tr", {}, d.columns.map((c, i) => el("th", { class: numeric[i] && i >= groups ? "num" : "" }, c)));
+  const rows = d.rows.map((r) => el("tr", {}, r.map((c, i) => el("td", { class: numeric[i] ? "num" : "" }, cell(c, i)))));
   const box = el("div", { class: "table-scroll" }, el("table", { class: "vtable" }, el("thead", {}, head), el("tbody", {}, rows)));
   if (d.truncated || d.note) box.append(el("div", { class: "msg" }, [d.truncated ? "First rows only. " : "", d.note || ""].join("")));
+  body.append(box);
+}
+
+function drawKpi(body, v, d, w, h) {
+  // The built-in KPI: indicator at the latest trend point, colored against the goal,
+  // "Goal: X (±n%)" under it, and the trend as an area behind.
+  const th = (S.state && S.state.theme) || {};
+  const has = d.value !== null && d.value !== undefined && d.goal !== null && d.goal !== undefined;
+  const good = has && d.value >= d.goal;
+  const color = !has ? "#252423" : good ? (th.good || "#1AAB40") : (th.bad || "#D64554");
+  const box = el("div", { class: "kpi" });
+  if (d.trend && d.trend.length > 1) {
+    const lo = Math.min(...d.trend), hi = Math.max(...d.trend), span = hi - lo || 1;
+    const pts = d.trend.map((y, i) => `${(i / (d.trend.length - 1)) * w},${h - ((y - lo) / span) * h * 0.55}`);
+    box.innerHTML = svg(w, h, `<polygon points="0,${h} ${pts.join(" ")} ${w},${h}" fill="${color}" fill-opacity="0.18"/>`
+      + `<polyline points="${pts.join(" ")}" fill="none" stroke="${color}" stroke-opacity="0.45" stroke-width="1.5"/>`);
+  }
+  const size = Math.max(14, Math.min(((th.textClasses && th.textClasses.callout && th.textClasses.callout.fontSize) || 24) * PT, h / 2.6, w / 6));
+  const text = el("div", { class: "kpi-text" },
+    el("div", { class: "kpi-value", style: `font-size:${size}px;color:${color}` }, (has && !good ? "! " : "") + (fmtValue(d.value, d.format, true) || "(Blank)")));
+  if (d.goal !== null && d.goal !== undefined) {
+    const dist = d.goal ? ((d.value - d.goal) / Math.abs(d.goal)) * 100 : null;
+    text.append(el("div", { class: "kpi-goal" }, `Goal: ${fmtValue(d.goal, d.format, true)}`
+      + (dist === null || !isFinite(dist) ? "" : ` (${dist >= 0 ? "+" : ""}${dist.toFixed(2)}%)`)));
+  }
+  box.append(text);
   body.append(box);
 }
 
@@ -371,20 +479,55 @@ function slicerRange(d) {
   return [lo, hi];
 }
 
-function drawSlicer(body, d) {
-  if (d.range) {
-    const [lo, hi] = slicerRange(d);
-    body.append(el("div", { class: "card-wrap" }, el("div", { class: "row", style: "justify-content:center" },
-      el("input", { type: "text", value: fmtCat(lo), disabled: true, style: "width:46%" }),
-      el("input", { type: "text", value: fmtCat(hi), disabled: true, style: "width:46%" }))));
-    return;
+function drawSlicer(body, v, d) {
+  // Drawn like Power BI's slicer for its mode (data.mode in the report): header, then a
+  // dropdown box, a range (Between / Before / After) or a list / tiles (Basic).
+  const st = v.slicer || { mode: d.range ? "Between" : "Basic", header: { show: true, fontSize: 12 }, items: { fontSize: 10 } };
+  const hs = st.header, is = st.items;
+  const wrap = el("div", { class: "slicer", style: `font-size:${is.fontSize * PT}px;font-family:${is.fontFamily || "inherit"};color:${is.color || "#252423"}` });
+  if (hs.show) {
+    wrap.append(el("div", { class: "slicer-head", style:
+      `font-size:${hs.fontSize * PT}px;font-family:${hs.fontFamily || "inherit"};color:${hs.color || "#252423"}` }, hs.text || d.field || ""));
   }
-  const sel = new Set((Array.isArray(d.selected) ? d.selected : []).map(String));
+  const mode = String(st.mode || "Basic");
+  const sel = Array.isArray(d.selected) ? d.selected : [];
+  if (d.range || /^(Between|Before|After)$/i.test(mode)) {
+    const [lo, hi] = d.range ? slicerRange(d) : [sel[0], sel[sel.length - 1]];
+    const box = (val) => el("div", { class: "slicer-box" }, el("span", {}, fmtCat(val)), el("span", { class: "slicer-icon" }, d.range ? "📅" : ""));
+    const row = el("div", { class: "slicer-range" });
+    if (!/^After$/i.test(mode)) row.append(box(lo));
+    if (!/^Before$/i.test(mode)) row.append(box(hi));
+    if (/^Between$/i.test(mode) && row.children.length === 1) row.prepend(box(lo));
+    wrap.append(row);
+    if (st.slider !== false && /^Between$/i.test(mode)) {
+      const t = (x) => { const a = Date.parse(d.min), b = Date.parse(d.max), c = Date.parse(x);
+        return isFinite(a) && isFinite(b) && isFinite(c) && b > a ? Math.min(100, Math.max(0, (c - a) / (b - a) * 100)) : null; };
+      const p0 = t(lo) ?? 0, p1 = t(hi) ?? 100;
+      wrap.append(el("div", { class: "slicer-slider" },
+        el("div", { class: "track" }), el("div", { class: "fill", style: `left:${p0}%;width:${Math.max(0, p1 - p0)}%` }),
+        el("div", { class: "knob", style: `left:${p0}%` }), el("div", { class: "knob", style: `left:${p1}%` })));
+    }
+    return body.append(wrap);
+  }
+  if (/^Dropdown$/i.test(mode)) {
+    const shown = !sel.length ? "All" : sel.length === 1 ? fmtCat(sel[0]) : "Multiple selections";
+    wrap.append(el("div", { class: "slicer-box dropdown" }, el("span", {}, shown), el("span", { class: "slicer-icon" }, "⌄")));
+    return body.append(wrap);
+  }
+  const chosen = new Set(sel.map(String));
+  if (st.orientation === "horizontal") {
+    const tiles = el("div", { class: "slicer-tiles" });
+    for (const val of d.values) tiles.append(el("div", { class: "tile" + (chosen.has(String(val)) ? " on" : "") }, fmtCat(val)));
+    wrap.append(tiles);
+    return body.append(wrap);
+  }
   const list = el("div", { class: "slicer-list" });
-  for (const v of d.values) {
-    list.append(el("label", {}, el("input", { type: "checkbox", disabled: true, checked: sel.has(String(v)) }), " " + fmtCat(v)));
+  if (st.selectAll && !st.single) list.append(el("div", { class: "item" }, el("span", { class: "check" + (chosen.size ? "" : " on") }), "Select all"));
+  for (const val of d.values) {
+    list.append(el("div", { class: "item" }, el("span", { class: (st.single ? "radio" : "check") + (chosen.has(String(val)) ? " on" : "") }), fmtCat(val)));
   }
-  body.append(list);
+  wrap.append(list);
+  body.append(wrap);
 }
 
 /* charts */

@@ -71,14 +71,14 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .fitem.column::before { content: "▤ "; color: var(--muted); }
 .fitem.hidden-col { color: #a19f9d; }
 
-.visual { position: absolute; background: #fff; border: 1px solid transparent; overflow: hidden; cursor: move;
-  user-select: none; }
-.visual:hover { border-color: #c8c6c4; }
-.visual.selected { border-color: var(--select); box-shadow: 0 0 0 1px var(--select); z-index: 100000 !important; }
-.visual .vtitle { font-size: 14px; padding: 6px 8px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  color: #252423; }
-.visual .vbody { position: absolute; left: 0; right: 0; bottom: 0; top: 0; padding: 4px 8px; }
-.visual .vtitle + .vbody { top: 26px; }
+.visual { position: absolute; background: #fff; border: var(--vborder, 1px solid transparent); overflow: hidden;
+  cursor: move; user-select: none; display: flex; flex-direction: column; box-sizing: border-box; }
+.visual.shadow { box-shadow: 1px 3px 8px rgba(0, 0, 0, .22); }
+.visual:hover { outline: 1px solid #c8c6c4; }
+.visual.selected { outline: 2px solid var(--select); z-index: 100000 !important; }
+.visual .vtitle { flex: none; font-size: 14px; padding: 6px 10px 2px; line-height: 1.25; overflow: hidden;
+  text-overflow: ellipsis; color: #252423; }
+.visual .vbody { position: relative; flex: 1; min-height: 0; padding: 4px 8px; }
 .visual .handle { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize;
   background: linear-gradient(135deg, transparent 50%, var(--select) 50%); display: none; }
 .visual.selected .handle { display: block; }
@@ -99,8 +99,6 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .vtable td { padding: 2px 4px; border-bottom: 1px solid #f3f2f1; white-space: nowrap; }
 .vtable td.num { text-align: right; }
 .table-scroll { height: 100%; overflow: auto; }
-.slicer-list { height: 100%; overflow: auto; font-size: 12px; }
-.slicer-list label { display: block; padding: 1px 0; }
 .textbox { font-size: 14px; white-space: pre-wrap; overflow: hidden; height: 100%; }
 
 #modal { position: fixed; inset: 0; background: rgba(0,0,0,.3); display: flex; align-items: center;
@@ -142,3 +140,38 @@ body.painting .visual:hover { outline: 2px dashed var(--accent); }
 .visual.is-hidden { opacity: 0.45; border: 1px dashed #a19f9d; }
 .visual.is-group { pointer-events: none; background: transparent; border: 1px dashed #d2d0ce; }
 .visual.is-group .vbody, .visual.is-group .handle { display: none; }
+
+/* Slicers, as Power BI draws them per mode */
+.slicer { display: flex; flex-direction: column; height: 100%; gap: 6px; overflow: hidden; }
+.slicer-head { flex: none; padding-bottom: 3px; border-bottom: 1px solid #c8c6c4; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.slicer-box { display: flex; align-items: center; justify-content: space-between; gap: 6px; border: 1px solid #c8c6c4;
+  background: #fff; padding: 3px 8px; min-height: 1.9em; box-sizing: border-box; white-space: nowrap; overflow: hidden; }
+.slicer-box span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.slicer-icon { color: #605e5c; font-size: 0.9em; }
+.slicer-range { display: flex; gap: 8px; }
+.slicer-range .slicer-box { flex: 1; min-width: 0; }
+.slicer-slider { position: relative; height: 16px; margin: 0 7px; }
+.slicer-slider .track, .slicer-slider .fill { position: absolute; top: 7px; height: 2px; background: #c8c6c4; left: 0; right: 0; }
+.slicer-slider .fill { background: #605e5c; right: auto; }
+.slicer-slider .knob { position: absolute; top: 2px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%;
+  background: #fff; border: 2px solid #605e5c; box-sizing: border-box; }
+.slicer-list { overflow: hidden; display: flex; flex-direction: column; gap: 4px; }
+.slicer-list .item { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.slicer-list .check, .slicer-list .radio { flex: none; width: 1em; height: 1em; border: 1px solid #605e5c; box-sizing: border-box; }
+.slicer-list .radio { border-radius: 50%; }
+.slicer-list .check.on { background: #252423; box-shadow: inset 0 0 0 2px #fff; }
+.slicer-list .radio.on { background: radial-gradient(#252423 40%, #fff 45%); }
+.slicer-tiles { display: flex; flex-wrap: wrap; gap: 4px; overflow: hidden; }
+.slicer-tiles .tile { border: 1px solid #c8c6c4; padding: 3px 10px; white-space: nowrap; }
+.slicer-tiles .tile.on { background: #252423; color: #fff; }
+
+/* Built-in KPI visual */
+.kpi { position: absolute; inset: 0; }
+.kpi svg { position: absolute; inset: 0; }
+.kpi-text { position: relative; height: 100%; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; text-align: center; }
+.kpi-value { font-weight: 400; line-height: 1.1; }
+.kpi-goal { color: #605e5c; font-size: 12px; margin-top: 4px; }
+.card-value { font-weight: 400; }
+.textbox.rich { font-size: 14.67px; line-height: 1.3; color: #252423; }

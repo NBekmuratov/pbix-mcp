@@ -149,8 +149,8 @@ def _title(single_visual: dict) -> str:
         return ""
 
 
-def describe_visual(container: dict, index: int) -> dict:
-    """Position, type, title and fields of one visual container."""
+def describe_visual(container: dict, index: int, theme: dict | None = None) -> dict:
+    """Position, type, title and fields of one visual container (and its formatting, given the theme)."""
     try:
         config = json.loads(container.get("config") or "{}")
     except json.JSONDecodeError:
@@ -159,10 +159,15 @@ def describe_visual(container: dict, index: int) -> dict:
     vtype = single.get("visualType") or ("group" if "singleVisualGroup" in config else "unknown")
     fields = visual_fields(single)
     text = ""
+    paragraphs: list[dict] = []
     if vtype == "textbox":
         try:
-            paragraphs = single["objects"]["general"][0]["properties"]["paragraphs"]
-            text = "\n".join("".join(run.get("value", "") for run in p.get("textRuns", [])) for p in paragraphs)
+            raw = single["objects"]["general"][0]["properties"]["paragraphs"]
+            text = "\n".join("".join(run.get("value", "") for run in p.get("textRuns", [])) for p in raw)
+            paragraphs = [{"align": p.get("horizontalTextAlignment") or "left",
+                           "runs": [{"text": r.get("value", ""), "style": r.get("textStyle") or {},
+                                     "url": r.get("url") or ""} for r in p.get("textRuns", [])]}
+                          for p in raw if isinstance(p, dict)]
         except (KeyError, IndexError, TypeError):
             text = ""
     display = single.get("display") or (config.get("singleVisualGroup") or {}).get("display") or {}
@@ -172,8 +177,35 @@ def describe_visual(container: dict, index: int) -> dict:
         "x": container.get("x", 0), "y": container.get("y", 0),
         "width": container.get("width", 0), "height": container.get("height", 0),
         "z": container.get("z", 0), "title": _title(single), "fields": fields, "text": text,
+        "paragraphs": paragraphs,
         "renderable": vtype in CHART_TYPES | CARD_TYPES | {"tableEx", "table", "pivotTable", "matrix", "slicer", "textbox"},
+        **(_styles(theme, vtype, single) if theme is not None else {}),
     }
+
+
+def _styles(theme: dict, vtype: str, single: dict) -> dict:
+    from pbix_mcp import studio_style
+
+    out = {"style": studio_style.visual_style(theme, vtype, single)}
+    if vtype == "slicer":
+        out["slicer"] = studio_style.slicer_style(theme, single)
+    return out
+
+
+def custom_visual_names(work_dir: str) -> dict[str, str]:
+    """Display names of the custom visuals packaged in the report, by visual type (GUID)."""
+    root = os.path.join(work_dir, "Report", "CustomVisuals")
+    names: dict[str, str] = {}
+    if not os.path.isdir(root):
+        return names
+    for guid in os.listdir(root):
+        try:
+            with open(os.path.join(root, guid, "package.json"), encoding="utf-8-sig") as fh:
+                pkg = json.load(fh)
+            names[guid] = (pkg.get("visual") or {}).get("displayName") or pkg.get("name") or guid
+        except (OSError, ValueError, AttributeError):
+            continue
+    return names
 
 
 def _with_groups(visuals: list[dict]) -> list[dict]:
@@ -510,9 +542,17 @@ class Studio:
     def state(self, alias: str) -> dict:
         info = self._info(alias)
         layout = _srv()._get_layout(info["work_dir"]) or {}
+        from pbix_mcp import studio_style
+
+        theme = studio_style.load_theme(info["work_dir"], layout)
+        cv_names = custom_visual_names(info["work_dir"])
         pages = []
         for i, sec in enumerate(layout.get("sections", [])):
-            visuals = _with_groups([describe_visual(vc, j) for j, vc in enumerate(sec.get("visualContainers", []))])
+            visuals = _with_groups([describe_visual(vc, j, theme)
+                                    for j, vc in enumerate(sec.get("visualContainers", []))])
+            for v in visuals:
+                if v["type"] in cv_names:
+                    v["display_type"] = cv_names[v["type"]]
             try:
                 sec_config = json.loads(sec.get("config") or "{}")
             except json.JSONDecodeError:
@@ -521,6 +561,7 @@ class Studio:
                 "index": i, "name": sec.get("displayName", f"Page {i + 1}"),
                 "width": sec.get("width", 1280), "height": sec.get("height", 720),
                 "hidden": sec.get("visibility") == 1 or sec_config.get("visibility") == 1, "visuals": visuals,
+                "style": studio_style.page_style(theme, sec),
             })
         _, skipped = simple_filters(layout.get("filters"))
         return {
@@ -528,6 +569,9 @@ class Studio:
             "file": os.path.realpath(info["path"]) if self.desktop else os.path.relpath(info["path"], self.workspace),
             "modified": bool(info.get("modified")), "version": self.version(alias), "pages": pages,
             "report_filters": authoring.active_report_filters(layout), "unapplied_filters": skipped,
+            "theme": {"dataColors": theme.get("dataColors"), "textClasses": theme.get("textClasses"),
+                      "name": theme.get("name", ""), "good": theme.get("good"), "bad": theme.get("bad"),
+                      "neutral": theme.get("neutral")},
         }
 
     def fields(self, alias: str) -> dict:
@@ -608,14 +652,11 @@ class Studio:
     # -- model ------------------------------------------------------------
 
     def theme(self, alias: str) -> dict:
-        raw = json.loads(_srv().pbix_get_theme(alias))
-        if not raw.get("success"):
-            return {}
-        text = raw.get("message", "")
-        try:
-            return cast("dict", json.loads(text[text.index("{"):]))
-        except (ValueError, json.JSONDecodeError):
-            return {}
+        """The report's effective theme (base theme with the custom theme over it)."""
+        from pbix_mcp import studio_style
+
+        info = self._info(alias)
+        return studio_style.load_theme(info["work_dir"], _srv()._get_layout(info["work_dir"]) or {})
 
     def model(self, alias: str) -> dict:
         info = self._info(alias)
@@ -869,6 +910,34 @@ class Studio:
         out["skipped_filters"] = skipped
         return out
 
+    def _kpi(self, alias, ctx, vis, fields, names, filters, fmt) -> dict:
+        """Built-in KPI: the indicator and goal at the latest trend point, and the trend."""
+        by_role = {f["role"]: (i, f) for i, f in enumerate(fields)}
+        ind = by_role.get("Indicator")
+        if ind is None or ind[0] not in names:
+            return {"kind": "message", "text": "The KPI has no indicator."}
+        goal = by_role.get("Goal") if by_role.get("Goal") and by_role["Goal"][0] in names else None
+        measures = [names[ind[0]]] + ([names[goal[0]]] if goal else [])
+        trend_f = by_role.get("TrendLine")
+        out: dict = {"kind": "kpi", "label": ind[1]["label"].strip("[]"), "format": fmt(ind[1]),
+                     "goal_label": goal[1]["label"].strip("[]") if goal else "", "trend": []}
+        if trend_f is None or trend_f[1]["kind"] not in ("column", "level"):
+            vals = self._scalar(alias, measures, filters)
+            out.update(value=vals[0], goal=vals[1] if goal else None)
+            return out
+        rows = self._grouped(alias, measures, self._column_ref(ctx, trend_f[1]), filters)
+        key = trend_f[1]["name"]
+        points = [(r["key"].get(key), r["values"].get(measures[0]),
+                   r["values"].get(measures[1]) if goal else None) for r in rows]
+        points = [p for p in points if p[1] is not None]
+        points.sort(key=lambda p: (p[0] is None, str(type(p[0])), p[0] if p[0] is not None else 0))
+        out["trend"] = [p[1] for p in points][-60:]
+        if points:
+            out.update(value=points[-1][1], goal=points[-1][2], at=points[-1][0])
+        else:
+            out.update(value=None, goal=None)
+        return out
+
     def _compute_kind(self, alias, ctx, idx, vis, fields, names, filters) -> dict:
         vtype = vis["type"]
         values = [(i, f) for i, f in enumerate(fields) if i in names]
@@ -876,6 +945,9 @@ class Studio:
 
         def fmt(f):
             return idx.formats.get(f["name"].lower(), "") if f["kind"] == "measure" else ""
+
+        if vtype == "kpi":
+            return self._kpi(alias, ctx, vis, fields, names, filters, fmt)
 
         if vtype in CARD_TYPES or (not groups and vtype != "slicer"):
             if not values:
@@ -913,7 +985,7 @@ class Studio:
                 cols = [tbl["columns"].index(g["name"]) for g in groups]
                 uniq = list(dict.fromkeys(tuple(row[c] for c in cols) for row in tbl["rows"]))
                 out_rows = [list(r) for r in uniq]
-            return {"kind": "table", "columns": [g["name"] for g in groups] + [f["label"].strip("[]")
+            return {"kind": "table", "groups": len(groups), "columns": [g["name"] for g in groups] + [f["label"].strip("[]")
                                                                               for f in value_fields],
                     "formats": [""] * len(groups) + [fmt(f) for f in value_fields],
                     "rows": out_rows[:MAX_ROWS], "truncated": len(out_rows) > MAX_ROWS}
@@ -952,7 +1024,7 @@ class Studio:
                     columns.append(label if cv is None else f"{cv} · {label}")
             grid = [[k] + [v for cv in col_vals for v in (cells.get(k, {}).get(cv) or [None] * len(measure_names))]
                     for k in row_keys]
-            return {"kind": "table", "columns": [rows_f[0]["name"]] + columns,
+            return {"kind": "table", "groups": 1, "columns": [rows_f[0]["name"]] + columns,
                     "formats": [""] + [fmt(f) for _ in col_vals for f in value_fields],
                     "rows": grid[:MAX_ROWS], "truncated": len(grid) > MAX_ROWS,
                     "note": ("Only the first row and column fields are previewed."
