@@ -48,7 +48,9 @@ Rules:
 2. Follow the organization's definitions in the knowledge passages below and from search_knowledge; reuse an
    existing measure with the same meaning instead of adding a duplicate.
 3. If a DAX check fails, fix exactly what it reports and try again.
-4. Never put table rows in your answer. Report what you changed, briefly.
+4. For a KPI card use chart "new_card" (Power BI's new Card visual); use "card" only when the user asks
+   for the classic card.
+5. Never put table rows in your answer. Report what you changed, briefly.
 
 Report pages: {pages}
 

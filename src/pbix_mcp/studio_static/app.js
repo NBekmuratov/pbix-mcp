@@ -6,6 +6,7 @@ let PALETTE = [...DEFAULT_PALETTE];
 const GRID = 10;
 
 const CHARTS = {
+  new_card: { label: "Card (new)", vt: "cardVisual", wells: ["values"] },
   card: { label: "Card", vt: "card", wells: ["values"] },
   multi_row_card: { label: "Multi-row", vt: "multiRowCard", wells: ["values"] },
   bar: { label: "Bar", vt: "clusteredBarChart", wells: ["category", "values", "legend"] },
@@ -31,6 +32,7 @@ const WELL_LABELS = {
   donut: { category: "Legend", values: "Values" },
 };
 const ICONS = {
+  new_card: '<rect x="3" y="5" width="18" height="14" rx="3" fill="none" stroke="currentColor"/><text x="6" y="13" font-size="7" fill="currentColor">123</text><path d="M6 16h8" stroke="currentColor"/>',
   card: '<rect x="3" y="6" width="18" height="12" rx="2" fill="none" stroke="currentColor"/><text x="12" y="15" font-size="7" text-anchor="middle" fill="currentColor">123</text>',
   multi_row_card: '<rect x="3" y="4" width="18" height="16" fill="none" stroke="currentColor"/><path d="M6 9h12M6 13h12M6 17h8" stroke="currentColor"/>',
   bar: '<path d="M4 5h12M4 10h16M4 15h9M4 20h6" stroke="currentColor" stroke-width="3"/>',
@@ -876,7 +878,7 @@ function dropOnWell(e, well) {
   if (well === "values" && f.kind === "column" && !["table", "multi_row_card"].includes(chart)) {
     return toast("Values need a measure here. Create one with + measure (e.g. SUM of the column).");
   }
-  const single = (well === "category" && chart !== "matrix") || well === "legend" || chart === "card";
+  const single = (well === "category" && chart !== "matrix") || well === "legend" || chart === "card" || chart === "new_card";
   const item = { ref: fieldRef(f.kind, f.table, f.name), kind: f.kind,
     label: f.kind === "measure" ? f.name : `${f.table}[${f.name}]` };
   if (single) S.build[well] = [item];
@@ -912,7 +914,7 @@ $("#btn-clear").addEventListener("click", () => {
   select(null);
 });
 
-/* drop a field straight onto the page: measure -> card, column -> table */
+/* drop a field straight onto the page: measure -> new card, column -> table */
 const pageEl = $("#page");
 pageEl.addEventListener("dragover", (e) => { e.preventDefault(); pageEl.classList.add("drop-target"); });
 pageEl.addEventListener("dragleave", () => pageEl.classList.remove("drop-target"));
@@ -926,7 +928,7 @@ pageEl.addEventListener("drop", async (e) => {
   const x = snap((e.clientX - rect.left) / S.scale), y = snap((e.clientY - rect.top) / S.scale);
   const ref = fieldRef(f.kind, f.table, f.name);
   const body = f.kind === "measure"
-    ? { alias: S.alias, page: S.page, chart: "card", values: [ref], x, y }
+    ? { alias: S.alias, page: S.page, chart: "new_card", values: [ref], x, y }
     : { alias: S.alias, page: S.page, chart: "table", values: [ref], x, y };
   try {
     await api("/api/visual/add", body);

@@ -353,6 +353,9 @@ class VisualSpec:
 
 VISUALS: dict[str, VisualSpec] = {
     "card": VisualSpec("card", None, "Values", size=(300, 150)),
+    # The new card ("Card (new)", GA Nov 2025). Shape copied from cards saved by
+    # Desktop for Report Server 2026.01: one measure in "Data", sorted on it.
+    "new_card": VisualSpec("cardVisual", None, "Data", size=(300, 150)),
     "multi_row_card": VisualSpec("multiRowCard", None, "Values", size=(400, 250)),
     "bar": VisualSpec("clusteredBarChart", "Category", "Y", "Series"),
     "stacked_bar": VisualSpec("barChart", "Category", "Y", "Series"),
@@ -432,6 +435,13 @@ def build_visual_config(spec: VisualSpec, category: list[Field], values: list[Fi
             "Select": select,
         },
     }
+    if spec.visual_type == "cardVisual":
+        # Desktop RS 2026.01 writes the new card sorted descending on its measure,
+        # with empty objects and these two flags.
+        measure = values[0]
+        single["prototypeQuery"]["OrderBy"] = [{"Direction": 2, "Expression": {"Measure": {
+            "Expression": {"SourceRef": {"Source": source_for(measure.table)}}, "Property": measure.name}}}]
+        single.update({"objects": {}, "drillFilterOtherVisuals": True, "hasDefaultSort": True})
     if title:
         literal = "'" + title.replace("'", "''") + "'"
         single["vcObjects"] = {"title": [{"properties": {
@@ -444,11 +454,11 @@ def build_visual_config(spec: VisualSpec, category: list[Field], values: list[Fi
 def check_binding(chart: str, spec: VisualSpec, category: list[Field], values: list[Field],
                   legend: list[Field]) -> None:
     """Raise ValueError when the fields don't fit the chart type."""
-    if chart in ("card", "multi_row_card", "table"):
+    if chart in ("card", "new_card", "multi_row_card", "table"):
         if not values:
             raise ValueError(f"A {chart} needs at least one field in 'values'.")
-        if chart == "card" and (len(values) != 1 or values[0].kind != "measure"):
-            raise ValueError("A card shows exactly one measure in 'values', e.g. values=['[Total Sales]'].")
+        if chart in ("card", "new_card") and (len(values) != 1 or values[0].kind != "measure"):
+            raise ValueError(f"A {chart} shows exactly one measure in 'values', e.g. values=['[Total Sales]'].")
         if category or legend:
             raise ValueError(f"A {chart} takes only 'values'.")
         return
@@ -720,8 +730,9 @@ def pbix_add_chart(alias: str, page_index: int, chart: str,
                    sort_by: str = "", sort_direction: str = "desc") -> str:
     """Add a chart, card, table, matrix or slicer bound to model fields.
 
-    Charts: card, multi_row_card, bar, stacked_bar, column, stacked_column,
-    line, area, stacked_area, pie, donut, table, matrix, slicer.
+    Charts: card, new_card, multi_row_card, bar, stacked_bar, column,
+    stacked_column, line, area, stacked_area, pie, donut, table, matrix, slicer.
+    new_card is Power BI's new Card visual (one measure); card is the classic one.
 
     Fields: columns as Table[Column] ('Table name'[Column] if it has spaces),
     measures as [Measure]. Examples:

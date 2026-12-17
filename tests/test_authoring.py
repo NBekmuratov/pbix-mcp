@@ -278,3 +278,30 @@ class TestServer:
         assert asyncio.run(run([]))[0]["status"] == 401
         assert asyncio.run(run([(b"authorization", b"Bearer nope")]))[0]["status"] == 401
         assert asyncio.run(run([(b"authorization", b"Bearer tok")])) == [] and seen == ["/mcp"]
+
+
+def test_new_card_matches_desktop_report_server_shape():
+    """The new Card visual as Desktop for Report Server 2026.01 saves it (one measure).
+
+    Taken from a Desktop-saved report: role "Data", the query sorted descending on
+    the measure, empty objects, drillFilterOtherVisuals and hasDefaultSort.
+    """
+    measure = a.Field("measure", "Measures", "Total Amount")
+    cfg = a.build_visual_config(a.VISUALS["new_card"], [], [measure], [])["singleVisual"]
+    assert cfg == {
+        "visualType": "cardVisual",
+        "projections": {"Data": [{"queryRef": "Measures.Total Amount"}]},
+        "prototypeQuery": {
+            "Version": 2,
+            "From": [{"Name": "m", "Entity": "Measures", "Type": 0}],
+            "Select": [{"Measure": {"Expression": {"SourceRef": {"Source": "m"}}, "Property": "Total Amount"},
+                        "Name": "Measures.Total Amount"}],
+            "OrderBy": [{"Direction": 2, "Expression": {"Measure": {
+                "Expression": {"SourceRef": {"Source": "m"}}, "Property": "Total Amount"}}}],
+        },
+        "objects": {},
+        "drillFilterOtherVisuals": True,
+        "hasDefaultSort": True,
+    }
+    with pytest.raises(ValueError, match="exactly one measure"):
+        a.check_binding("new_card", a.VISUALS["new_card"], [], [measure, measure], [])

@@ -25,7 +25,7 @@ llama.cpp, Ollama or vLLM behind Open WebUI:
 | `pbix_list_fields` | Tables, columns and measures, names only (`table=` / `search=` to narrow) |
 | `pbix_validate_dax`, `pbix_add_measure`, `pbix_update_measure`, `pbix_datamodel_remove_measure` | Measures; DAX is checked before anything is written |
 | `pbix_get_pages`, `pbix_add_page`, `pbix_get_page_visuals` | Pages |
-| `pbix_add_chart` | card, multi_row_card, bar, stacked_bar, column, stacked_column, line, area, stacked_area, pie, donut, table, matrix, slicer |
+| `pbix_add_chart` | card, new_card (the new Card visual, one measure), multi_row_card, bar, stacked_bar, column, stacked_column, line, area, stacked_area, pie, donut, table, matrix, slicer |
 | `pbix_move_visual`, `pbix_remove_visual`, `pbix_format_visual` | Layout and formatting |
 | `pbix_add_calculated_table`, `pbix_add_calculated_column`, `pbix_add_relationship` | Modeling, written into the existing model in place (see [desktop-app.md](desktop-app.md#modeling)) |
 | `pbix_evaluate_dax` | Measure values (leave out with `--no-eval`) |

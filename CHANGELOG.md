@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — PBIX Studio 0.1.4 (tag `studio-v0.1.4`): the new Card visual
+
+- `pbix_add_chart(chart="new_card")` writes Power BI's new Card visual (`cardVisual`), and Studio's builder lists it as **Card (new)**.
+- The shape is taken from cards saved by Desktop for Report Server 2026.01: one measure in `Data`, the query sorted descending on it, empty `objects`, and `drillFilterOtherVisuals` / `hasDefaultSort`. A card made this way matches Desktop's card field for field, apart from the title.
+- One measure per card for now: that is the only form seen in a Desktop-saved file.
+- Dropping a measure on the canvas now makes a new card, and the AI assistant uses it for KPI cards. The classic card stays available as `card`.
+- On Report Server, community reports for the 202601 build say a new card's category label and some format settings may not show after publishing. Check one after upload.
+
 ### Fixed — PBIX Studio 0.1.3 (tag `studio-v0.1.3`): the canvas looks like the report
 
 Checked page by page against a real Report Server report.
