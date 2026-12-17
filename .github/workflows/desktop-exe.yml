@@ -49,10 +49,13 @@ jobs:
 
       - name: Self-test the built app
         shell: pwsh
+        timeout-minutes: 6
         run: |
-          # Mark every file as downloaded from the internet, as Explorer does when it
-          # extracts a downloaded zip: the app must still load .NET (pythonnet).
-          Get-ChildItem "dist\PBIX Studio" -Recurse -File | ForEach-Object {
+          # Mark the bundled libraries as downloaded from the internet, as Explorer does
+          # when it extracts a downloaded zip: the app must still load .NET (pythonnet).
+          # Not the .exe itself: a marked .exe makes Windows ask before running it
+          # (SmartScreen on a user's PC), and nobody can answer that prompt here.
+          Get-ChildItem "dist\PBIX Studio\_internal" -Recurse -Include *.dll, *.pyd | ForEach-Object {
             Set-Content -Path $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
           }
           # Diagnostic (does not fail the build): with the marks kept, .NET should refuse
