@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — PBIX Studio 0.1.8 (tag `studio-v0.1.8`): the app window did not open on some PCs
+
+- **Symptom:** "Failed to resolve Python.Runtime.Loader.Initialize from …\Python.Runtime.dll" at startup.
+- **Cause:** extracting the downloaded zip with Explorer marks every file as downloaded from the internet (Mark of the Web), and .NET Framework refuses the marked `Python.Runtime.dll` that the native window loads.
+- **Reproduced on a Windows build machine:** with the bundled libraries marked and no config, the self-test fails with exactly this error. Each fix below makes it pass on its own.
+  - The app clears the mark from its own binaries at startup, as "Unblock" in a file's Properties does.
+  - The zip ships `PBIX Studio.exe.config`, which allows loading marked assemblies (`loadFromRemoteSources`).
+  - If the window still cannot start, Studio opens in the default browser instead of exiting, and logs why.
+- The build now marks the bundled libraries the same way before its self-test, and the self-test loads .NET, so a build where the window cannot load .NET fails in CI.
+
 ### Changed — PBIX Studio 0.1.7 (tag `studio-v0.1.7`): interface audit and restyle
 
 **Fixed**

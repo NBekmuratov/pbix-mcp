@@ -44,6 +44,15 @@ Settings live in `%LOCALAPPDATA%\pbix-studio\`. Secrets (the Open WebUI API
 key, a PostgreSQL password) go to Windows Credential Manager, never into a
 settings file.
 
+### If the window does not open
+
+Studio then opens in your default browser and keeps working. The reason is in
+`%LOCALAPPDATA%\pbix-studio\pbix-studio.log`. Before 0.1.8, a zip extracted
+with Explorer could fail with "Failed to resolve Python.Runtime.Loader.Initialize",
+because Windows marks downloaded files and .NET refuses them. The app now
+clears that mark itself. With an older version, right-click the zip →
+Properties → Unblock before extracting.
+
 ## Working on a report
 
 1. **Recent reports… → Open a .pbix file…** and pick the file.
