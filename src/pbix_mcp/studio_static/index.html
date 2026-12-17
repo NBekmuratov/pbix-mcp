@@ -8,40 +8,51 @@
 </head>
 <body>
 <header id="topbar">
-  <div class="brand">pbix <b>Studio</b></div>
-  <select id="file-select" title="Report in the workspace"></select>
+  <div class="brand">pbix Studio</div>
+  <select id="file-select" title="Report to edit"></select>
   <span id="file-state" class="muted"></span>
   <div class="spacer"></div>
-  <label class="toggle" title="Compute visual values with the DAX engine">
-    <input type="checkbox" id="live-data" checked> Data
+  <label class="toggle" title="Compute the numbers in visuals with the DAX engine. Off shows each visual's fields instead.">
+    <input type="checkbox" id="live-data" checked> Live values
   </label>
-  <label class="toggle" title="Show visuals the report hides (Power BI shows them only through bookmarks)">
-    <input type="checkbox" id="show-hidden"> Hidden
+  <label class="toggle" title="Show visuals the report hides. Power BI shows them only through bookmarks.">
+    <input type="checkbox" id="show-hidden"> Hidden visuals
   </label>
-  <button id="btn-model" class="ghost" title="Relationships, calculated columns and tables">Model</button>
-  <button id="btn-new-measure" class="ghost">New measure</button>
+  <span class="divider"></span>
+  <button id="btn-model" title="Relationships, calculated columns and calculated tables">Model</button>
+  <button id="btn-new-measure">New measure</button>
   <button id="btn-save" class="primary">Save as…</button>
 </header>
 
 <main id="workspace">
   <section id="canvas-wrap">
     <div id="banner" hidden></div>
-    <div id="canvas-scroll"><div id="page"></div></div>
+    <div id="canvas-scroll">
+      <div id="page-frame"><div id="page"></div><div id="sel-badge" hidden></div></div>
+      <div id="empty">
+        <div class="inner">
+          <h2>Open a report to start</h2>
+          <p>Studio edits a .pbix from Power BI Desktop: visuals, measures and the model. Save writes a new file
+            that you open in Desktop before publishing.</p>
+          <button id="empty-open" class="primary">Open a report…</button>
+        </div>
+      </div>
+    </div>
     <nav id="page-tabs"></nav>
   </section>
 
   <aside id="viz-pane" class="pane">
     <div class="tabs pane-tabs">
       <button data-pane="build" class="active">Build</button>
-      <button data-pane="ai">AI assistant</button>
+      <button data-pane="ai">Assistant</button>
     </div>
     <div id="ai-panel" hidden>
-      <div class="row" style="margin-top:0">
-        <select id="ai-model" style="flex:1;min-width:0" title="Model or preset"></select>
-        <button id="ai-settings" class="ghost" title="Connection settings">⚙</button>
+      <div class="row" id="ai-model-row" style="margin-top:0">
+        <select id="ai-model" style="flex:1;min-width:0" title="Model or preset" aria-label="Model or preset"></select>
+        <button id="ai-settings" class="ghost" title="Connection settings" aria-label="Connection settings">⚙</button>
       </div>
       <div id="ai-log"></div>
-      <textarea id="ai-input" rows="3" placeholder="e.g. Add a measure for active customers per our definition and chart it by region"></textarea>
+      <textarea id="ai-input" rows="3" placeholder="Ask for a change, e.g. add loans YTD vs last year as a card on this page"></textarea>
       <div class="row">
         <button id="ai-send" class="primary">Send</button>
         <button id="ai-stop" class="ghost" hidden>Stop</button>
@@ -51,23 +62,24 @@
       </div>
     </div>
     <div id="build-panel">
-    <h2>Visualizations</h2>
-    <div id="viz-types"></div>
+    <h2>Visual</h2>
+    <div id="viz-types" role="radiogroup" aria-label="Visual type"></div>
+    <div id="viz-name"></div>
     <div id="viz-mode" class="muted"></div>
     <div id="wells"></div>
-    <label class="field-label">Title<input id="viz-title" type="text" placeholder="Optional"></label>
+    <label class="field-label">Title<input id="viz-title" type="text" placeholder="Leave empty for Power BI's automatic title"></label>
     <div class="row">
       <button id="btn-apply" class="primary">Add to page</button>
       <button id="btn-clear" class="ghost">Clear</button>
     </div>
     <div id="viz-error" class="error" hidden></div>
-    <div id="selected-info"></div>
+    <div id="selected-info" class="section"></div>
     </div>
   </aside>
 
   <aside id="data-pane" class="pane">
     <h2>Data</h2>
-    <input id="field-search" type="search" placeholder="Search">
+    <input id="field-search" type="search" placeholder="Search fields">
     <div id="field-tree"></div>
   </aside>
 </main>

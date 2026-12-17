@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — PBIX Studio 0.1.7 (tag `studio-v0.1.7`): interface audit and restyle
+
+**Fixed**
+- The page no longer leaves a full-size layout box under itself when scaled down.
+- Visuals that extend past the page edge are clipped, as in Power BI.
+- **Send** stays enabled after connecting to Open WebUI.
+
+**Clearer**
+- One cobalt accent, for selection, the primary action and focus; it replaces the teal + blue pair.
+- Cool-grey chrome, with the page set on a darker desk.
+- Visible keyboard focus.
+- Hint text contrast raised to 4.5:1.
+
+**Visual builder**
+- An icon-only type picker with each type's full name below it. "Card (new)" has its own icon, where before there were two identical "Card" buttons.
+- Sentence-case wells that say which kind of field fits ("Drop a measure from Data").
+- A one-line editing state.
+- The selection panel shows the type and its size and position instead of repeating the fields.
+
+**Canvas**
+- The selected visual shows its size and position in a badge outside the scaled page, so it stays legible at any zoom.
+
+**Copy and empty states**
+- Before a report is open, the canvas says what to do and offers **Open a report…**; the panes stay inert.
+- When not connected, the assistant explains what connecting gives and offers **Connect to Open WebUI…**.
+- The top bar says **Live values** and **Hidden visuals** instead of "Data" and "Hidden".
+- "+ measure" appears on hover only.
+- The assistant's steps read as plain sentences ("Added a measure: …"), with the arguments in a tooltip.
+
+**Removed**
+- Template tells: the single accented brand word, ALL-CAPS well titles, the repeated "Drag fields here", spaced em dashes in file labels, and emoji.
+
 ### Changed — PBIX Studio 0.1.6 (tag `studio-v0.1.6`): models load about 3x faster
 
 Measured on a 300 MB Report Server report (18 tables, 4.7M rows, 172M cells):

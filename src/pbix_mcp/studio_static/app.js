@@ -7,17 +7,17 @@ const GRID = 10;
 
 const CHARTS = {
   new_card: { label: "Card (new)", vt: "cardVisual", wells: ["values", "references"] },
-  card: { label: "Card", vt: "card", wells: ["values"] },
-  multi_row_card: { label: "Multi-row", vt: "multiRowCard", wells: ["values"] },
-  bar: { label: "Bar", vt: "clusteredBarChart", wells: ["category", "values", "legend"] },
-  stacked_bar: { label: "Stacked bar", vt: "barChart", wells: ["category", "values", "legend"] },
-  column: { label: "Column", vt: "clusteredColumnChart", wells: ["category", "values", "legend"] },
-  stacked_column: { label: "Stacked col.", vt: "columnChart", wells: ["category", "values", "legend"] },
-  line: { label: "Line", vt: "lineChart", wells: ["category", "values", "legend"] },
-  area: { label: "Area", vt: "areaChart", wells: ["category", "values", "legend"] },
-  stacked_area: { label: "Stacked area", vt: "stackedAreaChart", wells: ["category", "values", "legend"] },
-  pie: { label: "Pie", vt: "pieChart", wells: ["category", "values"] },
-  donut: { label: "Donut", vt: "donutChart", wells: ["category", "values"] },
+  card: { label: "Card (classic)", vt: "card", wells: ["values"] },
+  multi_row_card: { label: "Multi-row card", vt: "multiRowCard", wells: ["values"] },
+  bar: { label: "Clustered bar chart", vt: "clusteredBarChart", wells: ["category", "values", "legend"] },
+  stacked_bar: { label: "Stacked bar chart", vt: "barChart", wells: ["category", "values", "legend"] },
+  column: { label: "Clustered column chart", vt: "clusteredColumnChart", wells: ["category", "values", "legend"] },
+  stacked_column: { label: "Stacked column chart", vt: "columnChart", wells: ["category", "values", "legend"] },
+  line: { label: "Line chart", vt: "lineChart", wells: ["category", "values", "legend"] },
+  area: { label: "Area chart", vt: "areaChart", wells: ["category", "values", "legend"] },
+  stacked_area: { label: "Stacked area chart", vt: "stackedAreaChart", wells: ["category", "values", "legend"] },
+  pie: { label: "Pie chart", vt: "pieChart", wells: ["category", "values"] },
+  donut: { label: "Donut chart", vt: "donutChart", wells: ["category", "values"] },
   table: { label: "Table", vt: "tableEx", wells: ["values"] },
   matrix: { label: "Matrix", vt: "pivotTable", wells: ["category", "legend", "values"] },
   slicer: { label: "Slicer", vt: "slicer", wells: ["category"] },
@@ -33,7 +33,7 @@ const WELL_LABELS = {
   donut: { category: "Legend", values: "Values" },
 };
 const ICONS = {
-  new_card: '<rect x="3" y="5" width="18" height="14" rx="3" fill="none" stroke="currentColor"/><text x="6" y="13" font-size="7" fill="currentColor">123</text><path d="M6 16h8" stroke="currentColor"/>',
+  new_card: '<rect x="3" y="4" width="18" height="16" rx="3.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7 10h7" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M7 15h10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>',
   card: '<rect x="3" y="6" width="18" height="12" rx="2" fill="none" stroke="currentColor"/><text x="12" y="15" font-size="7" text-anchor="middle" fill="currentColor">123</text>',
   multi_row_card: '<rect x="3" y="4" width="18" height="16" fill="none" stroke="currentColor"/><path d="M6 9h12M6 13h12M6 17h8" stroke="currentColor"/>',
   bar: '<path d="M4 5h12M4 10h16M4 15h9M4 20h6" stroke="currentColor" stroke-width="3"/>',
@@ -137,7 +137,8 @@ async function loadFiles() {
     sel.append(el("option", { value: "" }, files.length ? "Open a report…" : "No .pbix files in the workspace"));
   }
   for (const f of files) {
-    const label = desktop ? f.split(/[\\/]/).pop() + "  —  " + f : f;
+    const parts = f.split(/[\\/]/);
+    const label = desktop ? `${parts.pop()} (${parts.join("\\") || "\\"})` : f;
     sel.append(el("option", { value: f, title: f }, label + (open[f] ? "  (open)" : "")));
   }
   if (S.state && S.state.file) sel.value = S.state.file;
@@ -161,6 +162,7 @@ async function openFile(file) {
   try {
     const { alias } = await api("/api/open", { file });
     S.alias = alias; S.data = {}; S.selected = null; S.editing = null; S.page = 0;
+    setNoFile(false);
     location.hash = "file=" + encodeURIComponent(file);
     await loadTheme();
     await Promise.all([refreshState(), refreshFields()]);
@@ -180,7 +182,8 @@ async function refreshState() {
   const st = await api("/api/state?alias=" + encodeURIComponent(S.alias));
   S.state = st;
   if (S.page >= st.pages.length) S.page = 0;
-  $("#file-state").textContent = st.modified ? "● unsaved changes" : "";
+  $("#file-state").textContent = st.modified ? "Unsaved changes" : "";
+  $("#file-state").className = st.modified ? "dirty" : "muted";
   renderTabs();
   renderPage();
   renderSelection();
@@ -211,7 +214,7 @@ function renderTabs() {
       onclick: () => { S.page = i; S.selected = null; S.editing = null; renderTabs(); renderPage(); select(null); },
     }, p.name));
   });
-  nav.append(el("button", { title: "New page", onclick: addPage }, "+"));
+  nav.append(el("button", { class: "add", title: "Add a page", "aria-label": "Add a page", onclick: addPage }, "+"));
 }
 
 async function addPage() {
@@ -233,7 +236,7 @@ function renderPage() {
   page.innerHTML = "";
   if (!pg) return;
   const wrap = $("#canvas-scroll");
-  S.scale = Math.min(1, (wrap.clientWidth - 48) / pg.width);
+  S.scale = Math.min(1, (wrap.clientWidth - 56) / pg.width);
   page.style.width = pg.width + "px";
   page.style.height = pg.height + "px";
   page.style.transform = `scale(${S.scale})`;
@@ -241,14 +244,17 @@ function renderPage() {
   page.style.background = ps.transparency >= 100 ? "#FFFFFF" : rgba(ps.background || "#FFFFFF", ps.transparency || 0);
   const label = S.state.theme && S.state.theme.textClasses && S.state.theme.textClasses.label;
   page.style.fontFamily = label ? cssFont(label.fontFace) : "";
-  page.style.marginBottom = `${pg.height * (S.scale - 1)}px`;
-  page.style.marginRight = `${pg.width * (S.scale - 1)}px`;
+  // the frame takes the page's on-screen size, so no full-size layout box is left behind
+  const frame = $("#page-frame");
+  frame.style.width = `${pg.width * S.scale}px`;
+  frame.style.height = `${pg.height * S.scale}px`;
   // Like Power BI: visuals the report hides (bookmark targets) are not drawn
   // unless asked for, and members of a group draw just above their group.
   const shown = pg.visuals.filter((v) => S.showHidden || !v.hidden);
   const ordered = [...shown].sort((a, b) => (a.order ?? a.z) - (b.order ?? b.z));
   ordered.forEach((v, order) => page.append(visualElement(v, order)));
   for (const v of shown) requestData(v);
+  updateBadge();
 }
 
 function prettyType(vt) {
@@ -710,6 +716,18 @@ function pieSvg(d, w, h, donut) {
 
 /* ---------------- selection, drag, resize, delete ---------------- */
 
+function updateBadge(v) {
+  // position and size of the selected visual, outside the scaled page so it stays legible
+  const badge = $("#sel-badge");
+  const pg = currentPage();
+  v = v || (pg && S.selected !== null ? pg.visuals.find((x) => x.index === S.selected) : null);
+  if (!v || !S.alias) { badge.hidden = true; return; }
+  badge.hidden = false;
+  badge.textContent = `${Math.round(v.width)} × ${Math.round(v.height)}   at ${Math.round(v.x)}, ${Math.round(v.y)}`;
+  badge.style.left = `${v.x * S.scale - 2}px`;
+  badge.style.top = `${v.y * S.scale}px`;
+}
+
 function select(index) {
   S.selected = index;
   document.querySelectorAll("#page .visual").forEach((n) => n.classList.toggle("selected", +n.dataset.index === index));
@@ -740,13 +758,18 @@ function renderSelection() {
   box.innerHTML = "";
   const pg = currentPage();
   const v = pg && S.selected !== null ? pg.visuals.find((x) => x.index === S.selected) : null;
+  updateBadge();
   if (!v) return;
-  box.append(el("div", {}, el("b", {}, prettyType(v.type)), el("span", { class: "muted" }, `  ${Math.round(v.x)}, ${Math.round(v.y)} · ${Math.round(v.width)}×${Math.round(v.height)}`)));
-  for (const f of v.fields) box.append(el("div", { class: "fld" }, `${f.role}: ${f.label}`));
-  if (!VT_TO_CHART[v.type]) box.append(el("div", { class: "muted fld" }, "This visual type can be moved, resized or deleted here, not re-bound."));
+  box.append(el("div", { class: "section-head" }, el("b", {}, v.display_type || prettyType(v.type)),
+    el("span", { class: "readout" }, `${Math.round(v.width)} × ${Math.round(v.height)} at ${Math.round(v.x)}, ${Math.round(v.y)}`)));
+  if (!VT_TO_CHART[v.type]) {
+    for (const f of v.fields) box.append(el("div", { class: "fld" }, f.label));
+    box.append(el("div", { class: "fld" }, "This type can be moved, resized, formatted or deleted here; its fields are edited in Power BI Desktop."));
+  }
   box.append(formatSection(v));
   box.append(el("div", { class: "row" },
-    el("button", { onclick: () => startPainter(v.index), title: "Then click the visuals to format; Esc to finish" }, "Copy format to…"),
+    el("button", { onclick: () => startPainter(v.index), title: "Then click the visuals to format. Esc to finish." }, "Copy format to…"),
+    el("span", { class: "spacer" }),
     el("button", { class: "danger", onclick: () => deleteVisual(v.index) }, "Delete")));
 }
 
@@ -774,6 +797,7 @@ function startDrag(e, v, node) {
       v.y = Math.max(0, snap(start.t + dy));
     }
     Object.assign(node.style, { left: v.x + "px", top: v.y + "px", width: v.width + "px", height: v.height + "px" });
+    updateBadge(v);
   };
   const onUp = async () => {
     node.removeEventListener("pointermove", onMove);
@@ -829,8 +853,8 @@ function renderFields() {
     const meas = t.measures.filter((m) => !q || m.toLowerCase().includes(q) || t.name.toLowerCase().includes(q));
     if (!cols.length && !meas.length) continue;
     const det = el("details", { class: "tbl", open: q ? true : undefined },
-      el("summary", {}, t.name, el("button", {
-        class: "add-measure", title: "New measure in this table",
+      el("summary", {}, el("span", { class: "name", title: t.name }, t.name), el("button", {
+        class: "add-measure", title: `New measure in ${t.name}`,
         onclick: (e) => { e.preventDefault(); openMeasureEditor(null, t.name); },
       }, "+ measure")));
     for (const m of meas) det.append(fieldItem("measure", t.name, m));
@@ -861,11 +885,13 @@ function renderBuilder() {
   types.innerHTML = "";
   for (const [key, c] of Object.entries(CHARTS)) {
     types.append(el("button", {
-      class: S.build.chart === key ? "active" : "", title: c.label,
+      class: S.build.chart === key ? "active" : "", title: c.label, role: "radio",
+      "aria-label": c.label, "aria-checked": S.build.chart === key ? "true" : "false",
       onclick: () => { S.build.chart = key; renderBuilder(); },
-      html: `<svg width="22" height="22" viewBox="0 0 24 24">${ICONS[key]}</svg>${esc(c.label)}`,
+      html: `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">${ICONS[key]}</svg>`,
     }));
   }
+  $("#viz-name").textContent = CHARTS[S.build.chart].label;
   const chart = CHARTS[S.build.chart];
   const labels = { ...WELL_LABELS.default, ...(WELL_LABELS[S.build.chart] || {}) };
   const wells = $("#wells");
@@ -874,18 +900,23 @@ function renderBuilder() {
     if (!chart.wells.includes(w)) { S.build[w] = []; continue; }
     const box = el("div", { class: "well" }, el("div", { class: "well-title" }, labels[w]));
     for (const [i, item] of S.build[w].entries()) {
-      box.append(el("span", { class: "chip" }, item.label,
-        el("button", { title: "Remove", onclick: () => { S.build[w].splice(i, 1); renderBuilder(); } }, "×")));
+      box.append(el("span", { class: "chip", title: item.label }, el("span", {}, item.label),
+        el("button", { title: `Remove ${item.label}`, "aria-label": `Remove ${item.label}`,
+          onclick: () => { S.build[w].splice(i, 1); renderBuilder(); } }, "×")));
     }
-    if (!S.build[w].length) box.append(el("div", { class: "muted" }, "Drag fields here"));
+    if (!S.build[w].length) {
+      const wants = w === "category" || w === "legend" ? "a column"
+        : ["table", "multi_row_card"].includes(S.build.chart) && w === "values" ? "columns or measures" : "a measure";
+      box.append(el("div", { class: "hint" }, `Drop ${wants} from Data`));
+    }
     box.addEventListener("dragover", (e) => { e.preventDefault(); box.classList.add("over"); });
     box.addEventListener("dragleave", () => box.classList.remove("over"));
     box.addEventListener("drop", (e) => { e.preventDefault(); box.classList.remove("over"); dropOnWell(e, w); });
     wells.append(box);
   }
   const mode = $("#viz-mode");
-  mode.textContent = S.editing !== null ? "Editing the selected visual — Apply replaces it in place. Esc for a new visual." : "New visual";
-  mode.className = S.editing !== null ? "warn" : "muted";
+  mode.innerHTML = S.editing !== null ? "Editing the selected visual. <b>Esc</b> starts a new one." : "";
+  mode.className = "muted";
   $("#btn-apply").textContent = S.editing !== null ? "Apply to visual" : "Add to page";
   $("#viz-error").hidden = true;
 }
@@ -1077,6 +1108,19 @@ setInterval(async () => {
   } catch { /* server restarting */ }
 }, 3000);
 
+function setNoFile(on) {
+  // before a report is open, say so on the canvas and leave the panes inert
+  document.body.classList.toggle("no-file", on);
+  $("#empty").hidden = !on;
+}
+$("#empty-open").addEventListener("click", () => {
+  if (S.desktop) return openFile("__open__");
+  const sel = $("#file-select");
+  sel.focus();
+  if (sel.showPicker) { try { sel.showPicker(); } catch { /* not allowed here */ } }
+});
+
+setNoFile(true);
 renderBuilder();
 loadFiles().catch((e) => setBanner(e.message, true));
 
@@ -1281,19 +1325,39 @@ async function loadModels() {
     }
     if (settings.owui_model && models.some((m) => m.id === settings.owui_model)) sel.value = settings.owui_model;
     aiNote("");
+    $("#ai-panel").classList.remove("disconnected");
+    $("#ai-input").disabled = false; $("#ai-send").disabled = false;
   } catch (e) {
     sel.innerHTML = "";
     sel.append(el("option", { value: "" }, "Not connected"));
-    aiNote(e.message + " (⚙ above)");
+    $("#ai-panel").classList.add("disconnected");
+    $("#ai-input").disabled = true; $("#ai-send").disabled = true;
+    aiNote(/URL and API key/.test(e.message)
+      ? "Connect to your Open WebUI server to ask for measures, model changes and visuals in plain language. Answers use the knowledge bases of the preset you pick."
+      : e.message);
   }
 }
 
 function aiNote(text) {
+  // not connected: say why and offer the one action that fixes it
   let n = $("#ai-log .ai-setup");
   if (!text) { if (n) n.remove(); return; }
-  if (!n) { n = el("div", { class: "ai-note ai-setup" }); $("#ai-log").prepend(n); }
-  n.textContent = text;
+  if (!n) {
+    n = el("div", { class: "ai-connect ai-setup" }, el("p", {}),
+      el("button", { class: "primary", onclick: () => $("#ai-settings").click() }, "Connect to Open WebUI…"));
+    $("#ai-log").prepend(n);
+  }
+  n.querySelector("p").textContent = text;
 }
+
+const AI_STEP = {
+  search_knowledge: "Searched the knowledge bases", pbix_list_fields: "Read the model's fields",
+  pbix_validate_dax: "Checked DAX", pbix_add_measure: "Added a measure", pbix_update_measure: "Changed a measure",
+  pbix_add_calculated_table: "Added a calculated table", pbix_add_calculated_column: "Added a calculated column",
+  pbix_add_relationship: "Added a relationship", pbix_get_pages: "Read the pages", pbix_add_page: "Added a page",
+  pbix_get_page_visuals: "Read the page's visuals", pbix_add_chart: "Added a visual", pbix_move_visual: "Moved a visual",
+  pbix_remove_visual: "Removed a visual", pbix_format_visual: "Formatted a visual",
+};
 
 function renderAiLog(state) {
   const log = $("#ai-log");
@@ -1303,12 +1367,14 @@ function renderAiLog(state) {
   for (const e of state.log) {
     if (e.role === "user") log.append(el("div", { class: "ai-msg ai-user" }, e.text));
     else if (e.role === "assistant") log.append(el("div", { class: "ai-msg ai-assistant" }, e.text));
-    else if (e.role === "knowledge") log.append(el("div", { class: "ai-knowledge" }, "📚 " + e.text));
+    else if (e.role === "knowledge") log.append(el("div", { class: "ai-knowledge" }, "Knowledge: " + e.text));
     else if (e.role === "note") log.append(el("div", { class: "ai-note" }, e.text));
     else if (e.role === "tool") {
-      const first = (e.text || "").split("\n")[0];
-      log.append(el("div", { class: "ai-tool" + (e.ok ? "" : " fail") }, el("b", {}, (e.ok ? "✓ " : "✗ ") + e.name.replace(/^pbix_/, "")),
-        e.args ? ` ${e.args}` : "", first ? ` — ${first}` : ""));
+      // one plain line per step: what it did and its result; the arguments are in the tooltip
+      const first = (e.text || "").split("\n")[0].replace(/^#+\s*/, "").replace(/:\s*$/, "");
+      const what = AI_STEP[e.name] || e.name.replace(/^pbix_/, "").replace(/_/g, " ");
+      log.append(el("div", { class: "ai-tool" + (e.ok ? "" : " fail"), title: e.args || "" },
+        el("b", {}, e.ok ? what : `${what} failed`), first && e.name !== "pbix_list_fields" ? `: ${first}` : ""));
     }
   }
   if (state.status === "running") log.append(el("div", { class: "ai-note" }, "Working…"));
