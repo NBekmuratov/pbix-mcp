@@ -40,6 +40,7 @@ ASSISTANT_TOOLS = (
     "pbix_add_bookmark", "pbix_get_bookmarks", "pbix_get_theme", "pbix_set_theme", "pbix_recolor",
     "pbix_get_model_measures", "pbix_get_model_relationships", "pbix_datamodel_modify_measure",
     "pbix_datamodel_set_measure_category", "pbix_datamodel_modify_column", "pbix_set_sort_by_column", "pbix_doctor",
+    "pbix_model_audit", "pbix_apply_model_fixes",
 )
 
 SYSTEM = """\

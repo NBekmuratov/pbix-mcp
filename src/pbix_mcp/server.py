@@ -12384,6 +12384,17 @@ def pbix_datamodel_add_calculation_group(
         return ToolResponse.error(str(e), "INTERNAL_ERROR").to_text()
 
 
+# Column properties pbix_datamodel_modify_column may set, and how the value is read. A whitelist:
+# the name is interpolated into SQL, and IDs, names, types and expressions need their own tools.
+_SETTABLE_COLUMN_PROPERTIES = {
+    "FormatString": "text", "Description": "text", "DisplayFolder": "text", "DataCategory": "text",
+    "ExplicitName": "text",  # rename; DAX that names the column is not rewritten
+    "IsHidden": "bool", "IsAvailableInMDX": "bool", "IsNullable": "bool", "IsUnique": "bool", "IsKey": "bool",
+    "IsDefaultLabel": "bool", "IsDefaultImage": "bool", "KeepUniqueRows": "bool",
+    "SummarizeBy": "int", "Alignment": "int", "EncodingHint": "int",
+}
+
+
 @mcp.tool(annotations=_changes("Change a column property"))
 def pbix_datamodel_modify_column(
     alias: str, table_name: str, column_name: str,
@@ -12397,7 +12408,9 @@ def pbix_datamodel_modify_column(
         alias: The alias of the open file
         table_name: Name of the table containing the column
         column_name: Name of the column to modify
-        property_name: Property to change (e.g., 'FormatString', 'IsHidden', 'Description')
+        property_name: One of FormatString, Description, DisplayFolder, DataCategory, ExplicitName (text);
+            IsHidden, IsAvailableInMDX, IsNullable, IsUnique, IsKey, IsDefaultLabel, IsDefaultImage,
+            KeepUniqueRows (true/false); SummarizeBy, Alignment, EncodingHint (integer codes)
         new_value: New value for the property
     """
     try:
@@ -12405,13 +12418,32 @@ def pbix_datamodel_modify_column(
         dm_path = os.path.join(info["work_dir"], "DataModel")
         if not os.path.exists(dm_path):
             return ToolResponse.error("No DataModel found.", DataModelCompressionError.code).to_text()
+        prop = {p.lower(): p for p in _SETTABLE_COLUMN_PROPERTIES}.get(property_name.strip().lower())
+        if prop is None:
+            raise ValueError(
+                f"Property '{property_name}' cannot be set here. Settable: "
+                f"{', '.join(sorted(_SETTABLE_COLUMN_PROPERTIES))}. Use pbix_set_sort_by_column for sort-by.")
+        kind = _SETTABLE_COLUMN_PROPERTIES[prop]
+        if kind == "text":
+            val: Any = new_value
+        elif kind == "bool":
+            low = str(new_value).strip().lower()
+            if low not in ("true", "false", "1", "0"):
+                raise ValueError(f"{prop} takes true or false, not '{new_value}'")
+            val = 1 if low in ("true", "1") else 0
+        else:
+            try:
+                val = int(new_value)
+            except ValueError:
+                raise ValueError(f"{prop} takes an integer code, not '{new_value}'") from None
+        property_name = prop
 
         def _do_modify(conn: sqlite3.Connection):
             c = conn.cursor()
             c.execute(
                 "SELECT c.ID FROM [Column] c "
                 "JOIN [Table] t ON c.TableID = t.ID "
-                "WHERE t.Name = ? AND c.ExplicitName = ?",
+                "WHERE t.Name = ? AND COALESCE(c.ExplicitName, c.InferredName) = ?",
                 (table_name, column_name)
             )
             row = c.fetchone()
@@ -12419,15 +12451,6 @@ def pbix_datamodel_modify_column(
                 raise ValueError(
                     f"Column '{column_name}' not found in table '{table_name}'"
                 )
-
-            # Try numeric conversion
-            try:
-                val = int(new_value)
-            except ValueError:
-                try:
-                    val = float(new_value)
-                except ValueError:
-                    val = new_value
 
             c.execute(
                 f"UPDATE [Column] SET [{property_name}] = ? "
@@ -12445,6 +12468,8 @@ def pbix_datamodel_modify_column(
         ).to_text()
     except PBIXMCPError as e:
         return ToolResponse.error(e.message, e.code).to_text()
+    except ValueError as e:
+        return ToolResponse.error(str(e)).to_text()
     except Exception as e:
         return ToolResponse.error(f"{str(e)}\n{traceback.format_exc()}", getattr(e, "code", None)).to_text()
 

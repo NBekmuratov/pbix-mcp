@@ -1089,6 +1089,105 @@ def pbix_evaluate_by(alias: str, measures: str, by: str = "", filters: str = "",
                            data={"rows": len(shown), "total_groups": len(groups), "filters": flt}).to_text()
 
 
+def pbix_model_audit(alias: str, date_format: str = "", rules: str = "", limit: int = 100) -> str:
+    """Best-practice audit of the model, like Tabular Editor's BPA: unused columns and tables (with
+    their storage size), keys that are summarized, visible foreign keys, month sort, date formats,
+    measures without format/description/folder, DAX anti-patterns (/ instead of DIVIDE, FILTER over a
+    table, IFERROR), bi-directional and many-to-many relationships, and non-friendly visible names.
+
+    Reads only; returns names, sizes and counts, never data values. "Unused" is conservative: anything a
+    measure, calculated column or table, RLS filter, relationship, sort-by, hierarchy or any visual,
+    filter or bookmark names counts as used. Columns are dropped in Power Query / SQL, not here.
+    Fix what pbix_apply_model_fixes lists as fixable with that tool.
+
+    Args:
+        alias: The alias of the open file
+        date_format: The standard date format, e.g. "dd.mm.yyyy"; date columns that differ are listed
+        rules: Optional comma-separated rule IDs or categories (Performance, Metadata, DAX, Naming) to show
+        limit: Most objects listed per rule (default 100)
+    """
+    from pbix_mcp import model_audit
+
+    try:
+        result = model_audit.audit(alias, date_format=date_format)
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), "AUDIT_FAILED")
+    wanted = {w.strip().lower() for w in rules.split(",") if w.strip()}
+    findings = [f for f in result["findings"]
+                if not wanted or f["rule"].lower() in wanted or f["category"].lower() in wanted]
+    by_rule: dict[str, list[dict]] = {}
+    for f in findings:
+        by_rule.setdefault(f["rule"], []).append(f)
+    s = result["summary"]
+    mb = 1048576
+    lines = [f"Model: {s['tables']} tables, {s['columns']} columns, {s['measures']} measures, "
+             f"{s['relationships']} relationships, {s['model_bytes'] / mb:.1f} MB of column storage; "
+             f"unused columns hold {s['unused_column_bytes'] / mb:.1f} MB."]
+    severity = {3: "error", 2: "warning", 1: "info"}
+    for rule, items in sorted(by_rule.items(), key=lambda kv: (-kv[1][0]["severity"], kv[0])):
+        meta = model_audit.RULES[rule]
+        fix = " [fixable: pbix_apply_model_fixes]" if rule in model_audit.FIXABLE else ""
+        if rule.startswith("PERF_UNUSED") and "bytes" in items[0]:
+            items = sorted(items, key=lambda f: -f.get("bytes", 0))
+        lines.append(f"\n{rule} ({meta['category']}, {severity[meta['severity']]}): {meta['name']}: "
+                     f"{len(items)}{fix}\n  {meta['why']}")
+        for f in items[:max(1, int(limit or 100))]:
+            lines.append(f"  - {f['object']}" + (f" ({f['detail']})" if f["detail"] else ""))
+        if len(items) > limit:
+            lines.append(f"  ... {len(items) - limit} more")
+    if result["unused_measures"] and (not wanted or "performance" in wanted):
+        lines.append(f"\nMeasures no visual or other measure uses: {len(result['unused_measures'])}\n  "
+                     + ", ".join(result["unused_measures"][:limit]))
+    counts = {r: len(v) for r, v in by_rule.items()}
+    return ToolResponse.ok("\n".join(lines), data={"summary": s, "counts": counts,
+                                                   "fixable": {k: len(v) for k, v in result["fixes"].items()}}
+                           ).to_text()
+
+
+def pbix_apply_model_fixes(alias: str, rules: str, date_format: str = "", apply: bool = False) -> str:
+    """Apply the metadata fixes the audit lists as fixable, in one edit. Previews unless apply=true.
+
+    Rules: META_KEY_SUMMARIZED (summarize by none on keys, IDs, years, flags), META_FK_VISIBLE (hide
+    many-side relationship keys), META_MONTH_SORT (sort month names by month number),
+    META_DATE_FORMAT (one date format; needs date_format). Changes column properties only: no column,
+    table or data is removed. Run pbix_model_audit first and show the user the preview.
+
+    Args:
+        alias: The alias of the open file
+        rules: Comma-separated rule IDs, e.g. "META_KEY_SUMMARIZED, META_FK_VISIBLE"
+        date_format: For META_DATE_FORMAT, e.g. "dd.mm.yyyy"
+        apply: false (default) lists the changes; true makes them
+    """
+    from pbix_mcp import model_audit
+
+    ids = [r.strip().upper() for r in rules.split(",") if r.strip()]
+    if not ids:
+        return _error(f"Name the rules to fix: {', '.join(model_audit.FIXABLE)}.")
+    try:
+        out = model_audit.apply_fixes(alias, ids, date_format=date_format, dry_run=not apply)
+    except ValueError as exc:
+        return _error(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), "FIX_FAILED")
+    changes = out["changes"]
+    if not changes:
+        return ToolResponse.ok("Nothing to fix for those rules.", data={"changes": 0}).to_text()
+
+    def show(v: Any, ch: dict) -> str:
+        if ch["property"] == "SummarizeBy":
+            return model_audit.SUMMARIZE_LABEL.get(v, "default")
+        if ch["property"] == "IsHidden":
+            return "hidden" if v else "visible"
+        if ch["property"] == "SortByColumnID":
+            return ch.get("new_label", "") if v else "none"
+        return repr(v or "")
+    lines = [f"  {ch['object']}: {ch['property']} {show(ch['old'], ch)} -> {show(ch['new'], ch)}" for ch in changes]
+    head = (f"Applied {len(changes)} changes (save to keep them)." if out["applied"]
+            else f"Preview: {len(changes)} changes. Call again with apply=true to make them.")
+    return ToolResponse.ok(head + "\n" + "\n".join(lines),
+                           data={"changes": len(changes), "applied": out["applied"]}).to_text()
+
+
 # Tools re-exported unchanged from the full server.
 PASSTHROUGH_TOOLS = (
     "pbix_close", "pbix_list_open", "pbix_list_tables", "pbix_get_pages",
@@ -1159,7 +1258,8 @@ EXCLUDED_TOOLS = {
         "pbix_html_template", "pbix_remove_custom_visual", "pbix_clear_dax_cache"),
 }
 AUTHORING_TOOLS = (pbix_list_fields, pbix_validate_dax, pbix_add_measure, pbix_update_measure, pbix_add_chart,
-                   pbix_add_calculated_table, pbix_add_calculated_column, pbix_add_relationship)
+                   pbix_add_calculated_table, pbix_add_calculated_column, pbix_add_relationship,
+                   pbix_model_audit, pbix_apply_model_fixes)
 
 INSTRUCTIONS = """\
 Edits Power BI .pbix files in one workspace folder. Workflow:
@@ -1169,6 +1269,7 @@ Edits Power BI .pbix files in one workspace folder. Workflow:
    pbix_add_calculated_table and pbix_add_relationship for modeling (data is loaded in Power BI Desktop).
 4. pbix_get_pages, then pbix_add_chart (or pbix_add_page first).
 5. pbix_save under a NEW file name; a person reviews it in Power BI Desktop.
+To review a model against best practices: pbix_model_audit, then pbix_apply_model_fixes (preview first).
 Columns are Table[Column] ('Table name'[Column] with spaces); measures are [Measure].
 """
 
@@ -1226,7 +1327,8 @@ def build_authoring_server(workspace: str, include_eval: bool = True, tools: str
             ann = hints(name, False)
         app.add_tool(_threaded(tool.fn), name=name, description=tool.description,
                      annotations=ann)
-    read_names = ("pbix_list_files", "pbix_list_fields", "pbix_validate_dax", "pbix_open", "pbix_evaluate_by")
+    read_names = ("pbix_list_files", "pbix_list_fields", "pbix_validate_dax", "pbix_open", "pbix_evaluate_by",
+                  "pbix_model_audit")
     for fn in make_file_tools(workspace) + list(AUTHORING_TOOLS) + ([pbix_evaluate_by] if include_eval else []):
         app.add_tool(_threaded(fn), name=fn.__name__, annotations=hints(fn.__name__, fn.__name__ in read_names))
 

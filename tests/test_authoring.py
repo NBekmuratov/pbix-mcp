@@ -245,7 +245,8 @@ class TestServer:
         assert names == set(a.PASSTHROUGH_TOOLS) | set(a.EVAL_TOOLS) | {
             "pbix_list_files", "pbix_open", "pbix_save", "pbix_list_fields", "pbix_validate_dax",
             "pbix_add_measure", "pbix_update_measure", "pbix_add_chart", "pbix_add_calculated_table",
-            "pbix_add_calculated_column", "pbix_add_relationship", "pbix_evaluate_by"}
+            "pbix_add_calculated_column", "pbix_add_relationship", "pbix_evaluate_by", "pbix_model_audit",
+            "pbix_apply_model_fixes"}
         assert "pbix_get_password" not in names
         tools = {t.name: t for t in asyncio.run(app.list_tools())}
         # removals and overwriting saves are flagged, so clients can ask before running them
@@ -421,7 +422,7 @@ def test_extended_tool_set_stays_inside_the_open_reports(tmp_path):
     for group in ("secrets or security", "raw escape hatches", "file-system paths"):
         assert not set(a.EXCLUDED_TOOLS[group]) & set(served)
     curated = {t.name for t in asyncio.run(a.build_authoring_server(str(tmp_path), tools="curated").list_tools())}
-    assert len(curated) == 23 and not set(a.ROW_DATA_TOOLS) & curated
+    assert len(curated) == 25 and not set(a.ROW_DATA_TOOLS) & curated
     default = {t.name for t in asyncio.run(a.build_authoring_server(str(tmp_path)).list_tools())}
     assert not set(a.ROW_DATA_TOOLS) & default  # rows only with allow_row_data
     assert {"pbix_rename_page", "pbix_set_sort_by_column", "pbix_get_bookmarks"} <= default

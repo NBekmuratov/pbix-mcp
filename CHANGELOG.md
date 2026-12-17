@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — model audit (PBIX Studio 0.1.12, tag `studio-v0.1.12`)
+
+- **`pbix_model_audit`:** a best-practice audit in the style of Tabular Editor's BPA, with rule IDs and categories that follow the BPA conventions.
+  - Unused columns and tables, with each column's storage size.
+  - Keys, IDs, rates and date parts that are summarized; visible foreign keys; month names without a sort-by; date formats; measures without a format, description or folder.
+  - DAX anti-patterns: `/` instead of `DIVIDE`, `FILTER` over a table, `IFERROR`.
+  - Bi-directional, many-to-many and dead inactive relationships; high-cardinality text; date-time columns that hold times; non-friendly visible names.
+  - Reads only, and returns no data values. Also available to the in-app assistant.
+- **`pbix_apply_model_fixes`** applies the metadata fixes (summarize by, hidden, sort-by, date format) in one edit. It previews unless `apply=true`.
+- **Fixed: `pbix_datamodel_modify_column`.**
+  - It put the property name straight into SQL. It now takes a whitelist of column properties.
+  - A text value that looked like a number was stored as a number: `FormatString "0"` became the integer 0.
+  - Columns with no explicit name were not found.
+
 ### Added — extended MCP tool set (PBIX Studio 0.1.11, tag `studio-v0.1.11`)
 
 - **Bigger default tool set.** `pbix-mcp-authoring` now serves 80 tools by default: the 23 curated ones and 57 more from the full server. The additions cover pages, visuals, bookmarks, filters, theme, settings, model metadata, sort-by columns, grouped evaluations and diagnostics.

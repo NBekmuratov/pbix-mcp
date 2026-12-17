@@ -30,6 +30,7 @@ llama.cpp, Ollama or vLLM behind Open WebUI:
 | `pbix_add_calculated_table`, `pbix_add_calculated_column`, `pbix_add_relationship` | Modeling, written into the existing model in place (see [desktop-app.md](desktop-app.md#modeling)) |
 | `pbix_evaluate_dax` | Measure values with every option: report slicer defaults, page scope, ISINSCOPE grouping (leave out with `--no-eval`) |
 | `pbix_evaluate_by` | Measures per value of one column, with simple filters, e.g. `by="dimBranches[Region]"`, `filters={"Dates[Year]": [2026]}`; unfiltered otherwise, largest groups first (leave out with `--no-eval`) |
+| `pbix_model_audit`, `pbix_apply_model_fixes` | Best-practice audit in the style of Tabular Editor's BPA, and the metadata fixes it can make (see [Model audit](#model-audit)) |
 
 `pbix_add_chart` places a visual in the first free slot (rows fill left to
 right), grows the page downward when needed, and reports the report-level
@@ -62,6 +63,44 @@ Left out on purpose; the reasons are kept in `EXCLUDED_TOOLS` in `pbix_mcp/autho
 `pbix_find_value`, `pbix_table_stats`, `pbix_data_diff` and
 `pbix_evaluate_rls`. They return table rows, which then sit in the client's
 chat history, so they are off unless asked for.
+
+## Model audit
+
+`pbix_model_audit` reads the model and the report and lists findings by
+rule, the way Tabular Editor's Best Practice Analyzer does. Each finding
+has an ID, a category, a severity and the objects that break the rule. It
+returns names, sizes and counts, never data values.
+
+| Rule | Category | Fixable |
+|---|---|---|
+| `PERF_UNUSED_COLUMN`, `PERF_UNUSED_HIDDEN_COLUMN`, `PERF_UNUSED_TABLE` (with each column's storage size) | Performance | no: drop the columns in Power Query or SQL |
+| `PERF_HIGH_CARDINALITY_TEXT`, `PERF_DATETIME_WITH_TIME`, `PERF_AUTO_DATE_TIME` | Performance | no |
+| `PERF_BIDIRECTIONAL`, `PERF_MANY_TO_MANY`, `PERF_INACTIVE_UNUSED_RELATIONSHIP` | Performance | no |
+| `META_KEY_SUMMARIZED`: keys, IDs, rates, years, months and flags set to summarize | Metadata | yes: summarize by none |
+| `META_FK_VISIBLE`: many-side relationship keys that are visible | Metadata | yes: hidden |
+| `META_MONTH_SORT`: month names without a sort-by column | Metadata | yes: sort by the month number in the same table |
+| `META_DATE_FORMAT`: date columns not in the format you pass as `date_format` | Metadata | yes |
+| `META_MEASURE_NO_FORMAT`, `META_MEASURE_NO_DESCRIPTION`, `META_MEASURE_NO_FOLDER` | Metadata | no |
+| `DAX_DIVISION_OPERATOR`, `DAX_FILTER_TABLE`, `DAX_IFERROR` | DAX | no |
+| `NAME_NOT_FRIENDLY`: visible snake_case, camelCase or all-lowercase names | Naming | no |
+
+**What counts as used.** "Unused" is conservative. A column is used when
+any of these names it:
+
+- a measure, calculated column or calculated table;
+- a calculation item, KPI, dynamic format string or RLS filter;
+- a relationship, a sort-by or a hierarchy level;
+- any visual, filter or bookmark in the report.
+
+A calculated table that names a whole table, for example `DISTINCT(T)`,
+keeps all of T's columns. Report names are matched across tables, so a
+name used in one table keeps that name in every table. The check cannot see
+other reports bound to the same model on the server; check those before
+you drop anything.
+
+**Fixes.** `pbix_apply_model_fixes` previews by default. With `apply=true` it
+makes every change in one metadata edit. It changes column properties only:
+no table, column or data is removed.
 
 ## Run it
 
