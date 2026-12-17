@@ -1,16 +1,25 @@
 name: Desktop app (.exe)
 
 # Builds PBIX Studio for Windows. Runs only when asked (Actions tab → "Run
-# workflow") or for a studio-v* tag, which also attaches the zip to a GitHub
-# release. Ordinary pushes do not build it.
+# workflow") or for a studio-v* tag. A tag, or a run with "release" filled in
+# (e.g. studio-v0.2.0, which creates that tag on the commit built), publishes
+# a GitHub release with the zip. Ordinary pushes do not build it.
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish as a release with this tag (studio-vX.Y.Z); leave empty for a test build"
+        required: false
+        default: ""
   push:
     tags:
       - "studio-v*"
 
 permissions:
-  contents: write  # only used by the release step, on studio-v* tags
+  contents: write  # only used by the release step
+
+env:
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release }}
 
 jobs:
   build:
@@ -47,7 +56,9 @@ jobs:
         shell: pwsh
         run: |
           $short = "${{ github.sha }}".Substring(0, 7)
-          $name = if ("${{ github.ref_type }}" -eq "tag") { "PBIX-Studio-${{ github.ref_name }}-win64" } else { "PBIX-Studio-$short-win64" }
+          $tag = "${{ env.RELEASE_TAG }}"
+          if ($tag -and $tag -notmatch '^studio-v\d+\.\d+\.\d+$') { throw "release must look like studio-v1.2.3, got '$tag'" }
+          $name = if ($tag) { "PBIX-Studio-$tag-win64" } else { "PBIX-Studio-$short-win64" }
           Compress-Archive -Path "dist\PBIX Studio" -DestinationPath "$name.zip"
           "ZIP=$name.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
 
@@ -58,9 +69,11 @@ jobs:
           retention-days: 30
 
       - name: Attach to a release
-        if: github.ref_type == 'tag'
+        if: env.RELEASE_TAG != ''
         uses: softprops/action-gh-release@v2
         with:
-          name: PBIX Studio ${{ github.ref_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          name: PBIX Studio ${{ env.RELEASE_TAG }}
           body_path: packaging/release-notes.md
           files: ${{ env.ZIP }}

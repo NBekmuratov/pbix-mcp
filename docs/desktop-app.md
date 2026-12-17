@@ -15,9 +15,10 @@ Studio works on the model as saved.
 unzip it anywhere and start `PBIX Studio.exe`. The app isn't code-signed, so
 SmartScreen may warn: **More info → Run anyway**.
 
-Releases are built by the **Desktop app (.exe)** workflow: pushing a
-`studio-v*` tag builds the app and publishes the release. Running the workflow
-from the Actions tab builds a test zip, kept as a run artifact for 30 days.
+Releases are built by the **Desktop app (.exe)** workflow. To publish one, run
+it from the Actions tab with **release** set to the next tag (e.g.
+`studio-v0.2.0`), or push such a tag. Left empty, a run builds a test zip,
+kept as a run artifact for 30 days.
 
 The build tests the frozen app before uploading it: `PBIX Studio.exe
 --selftest` builds a small report, opens it, adds a measure and saves it.
