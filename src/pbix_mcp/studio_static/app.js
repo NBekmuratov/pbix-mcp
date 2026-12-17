@@ -144,8 +144,11 @@ async function loadFiles() {
 
 async function pickFile(kind) {
   const api_ = window.pywebview && window.pywebview.api;
-  if (api_) return kind === "excel" ? api_.open_excel() : api_.open_pbix();
-  return prompt("Full path of the .pbix file") || "";
+  if (api_) {
+    try { return (await (kind === "excel" ? api_.open_excel() : api_.open_pbix())) || ""; }
+    catch (e) { toast("The file dialog failed: " + (e.message || e) + ". Type the path instead.", 7000); }
+  }
+  return prompt(kind === "excel" ? "Full path of the Excel workbook" : "Full path of the .pbix file") || "";
 }
 
 async function openFile(file) {
@@ -853,7 +856,9 @@ $("#btn-new-measure").addEventListener("click", () => S.alias && S.fields && ope
 $("#btn-save").addEventListener("click", async () => {
   if (!S.alias) return;
   if (S.desktop && window.pywebview && window.pywebview.api) {
-    const target = await window.pywebview.api.save_pbix(S.state.file.replace(/\.pbix$/i, " - edited.pbix"));
+    let target = "";
+    try { target = await window.pywebview.api.save_pbix(S.state.file.replace(/\.pbix$/i, " - edited.pbix")); }
+    catch (e) { target = prompt("The save dialog failed. Full path of the new .pbix file:", S.state.file.replace(/\.pbix$/i, " - edited.pbix")) || ""; }
     if (!target) return;
     try {
       const res = await api("/api/save", { alias: S.alias, file: target, overwrite: true });

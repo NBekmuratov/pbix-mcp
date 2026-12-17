@@ -16,6 +16,7 @@ upload it to the portal yourself.
 - **Model:** calculated tables, calculated columns and relationships, written into the existing model in place, plus column properties (format, description, hidden, summarize-by, sort-by).
 - **AI assistant:** connects to an Open WebUI server with your API key. It uses your model presets and searches their knowledge bases, then builds measures, model objects and visuals on the open report. The key is stored in Windows Credential Manager.
 
+What changed in each version: [CHANGELOG.md](https://github.com/nbekmuratov/pbix-mcp/blob/main/CHANGELOG.md).
 Details, timings and limits: [docs/desktop-app.md](https://github.com/nbekmuratov/pbix-mcp/blob/main/docs/desktop-app.md).
 
 ## Known limits

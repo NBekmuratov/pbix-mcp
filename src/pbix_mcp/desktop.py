@@ -38,10 +38,18 @@ def data_dir() -> str:
 
 
 class DialogApi:
-    """Native dialogs exposed to the page as ``window.pywebview.api``."""
+    """Native dialogs exposed to the page as ``window.pywebview.api``.
+
+    pywebview exposes every public attribute of this object to the page and
+    walks non-callable ones recursively, reading their properties. Keep the
+    window reference private: walking a pywebview Window reaches the native
+    WinForms form, whose object graph never ends (pythonnet returns a new
+    wrapper on every access), and the walk runs on the UI thread. It froze
+    the window and then killed the process with a .NET stack overflow.
+    """
 
     def __init__(self) -> None:
-        self.window: Any = None
+        self._window: Any = None
 
     def _dialog(self, kind: str, file_types: tuple[str, ...], save_name: str = "", directory: str = ""):
         import webview
@@ -49,8 +57,8 @@ class DialogApi:
         fd = getattr(webview, "FileDialog", None)  # pywebview >= 5.x; the old constants became functions in 6
         dialog = (fd.OPEN if kind == "open" else fd.SAVE) if fd else (
             webview.OPEN_DIALOG if kind == "open" else webview.SAVE_DIALOG)
-        result = self.window.create_file_dialog(dialog, directory=directory or os.path.expanduser("~"),
-                                                save_filename=save_name, file_types=file_types)
+        result = self._window.create_file_dialog(dialog, directory=directory or os.path.expanduser("~"),
+                                                 save_filename=save_name, file_types=file_types)
         if not result:
             return ""
         return result if isinstance(result, str) else result[0]
@@ -159,6 +167,36 @@ def selftest() -> int:
     return 0 if ok else 1
 
 
+def _install_crash_log() -> None:
+    """Send crashes to ``pbix-studio.log`` in the data folder, the only trace a windowed app leaves.
+
+    faulthandler records native crashes (a dead process prints no Python
+    error); the hooks record exceptions on the main and worker threads, and
+    pywebview's own warnings go to the same file.
+    """
+    import faulthandler
+    import logging
+    import traceback
+
+    log = open(os.path.join(data_dir(), "pbix-studio.log"), "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+    log.write(f"\n--- {APP_NAME} started {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+    faulthandler.enable(file=log, all_threads=True)
+    handler = logging.StreamHandler(log)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
+    for name in ("pywebview", "uvicorn.error"):
+        logger = logging.getLogger(name)
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO if name == "pywebview" else logging.WARNING)
+
+    def log_exception(kind: str, exc_type, exc, tb) -> None:
+        log.write(f"{time.strftime('%H:%M:%S')} unhandled exception ({kind}):\n")
+        log.write("".join(traceback.format_exception(exc_type, exc, tb)))
+
+    sys.excepthook = lambda t, e, tb: log_exception("main thread", t, e, tb)
+    threading.excepthook = lambda a: log_exception(f"thread {a.thread.name if a.thread else '?'}",
+                                                    a.exc_type, a.exc_value, a.exc_traceback)
+
+
 def _has(module: str) -> bool:
     import importlib.util
 
@@ -178,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     from pbix_mcp.logging_config import set_level
 
     set_level("normal")
+    _install_crash_log()
     token, port = secrets.token_urlsafe(24), _free_port()
     serve(build_app(token, port, open_mcp=args.mcp), port)
     url = f"http://127.0.0.1:{port}/studio?token={token}"
@@ -204,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
     api = DialogApi()
-    api.window = webview.create_window(APP_NAME, url, js_api=api, width=1500, height=950, min_size=(1100, 700),
+    api._window = webview.create_window(APP_NAME, url, js_api=api, width=1500, height=950, min_size=(1100, 700),
                                        confirm_close=True)
     webview.start()
     return 0

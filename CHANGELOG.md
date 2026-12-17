@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — PBIX Studio 0.1.1 (tag `studio-v0.1.1`)
+
+- **The app froze and then closed shortly after opening.** The object behind `window.pywebview.api` kept the window in a public attribute. pywebview walks every public attribute when the page loads, so it walked the window and then the native WinForms form on the UI thread. That graph has no end, because pythonnet returns a new wrapper on every access. The window froze and a .NET stack overflow killed the process. The reference is now private, and the page sees only the three dialog functions. Before the fix, 27 were exposed, `window.destroy` and `window.evaluate_js` among them.
+- Crashes now leave a trace in `%LOCALAPPDATA%\pbix-studio\pbix-studio.log`: native faults (faulthandler), unhandled exceptions on any thread, and pywebview's own errors.
+- If a native open/save dialog fails, the page asks for the path instead.
+
 ### Added — PBIX Studio 0.1.0 (this fork; released as tag `studio-v0.1.0`)
 
 - **PBIX Studio desktop app** (`pbix-studio-desktop`, `pip install ".[desktop]"`): edits a local `.pbix` in a native window, with native open/save dialogs and recent files. Secrets are stored in Windows Credential Manager. `.github/workflows/desktop-exe.yml` builds a Windows .exe with PyInstaller and self-tests it with a real open, edit and save before publishing. See `docs/desktop-app.md`.
