@@ -190,3 +190,24 @@ def test_browser_login_cookie():
     assert b"HttpOnly" in cookie and b"SameSite=Strict" in cookie
     assert asyncio.run(call("/api/files", headers=[(b"cookie", b"pbix_studio_token=tok")]))["status"] == 200
     assert asyncio.run(call("/api/files", headers=[(b"cookie", b"pbix_studio_token=bad")]))["status"] == 401
+
+
+def test_hidden_visuals_and_groups():
+    from pbix_mcp.studio import _with_groups, describe_visual
+
+    def vc(cfg, z=0):
+        return {"config": json.dumps(cfg), "x": 0, "y": 0, "width": 10, "height": 10, "z": z}
+
+    raw = [
+        vc({"name": "a", "singleVisual": {"visualType": "pieChart", "display": {"mode": "hidden"}}}, 1000),
+        vc({"name": "g", "singleVisualGroup": {"displayName": "G", "display": {"mode": "hidden"}}}, 5000),
+        vc({"name": "t", "parentGroupName": "g", "singleVisual": {"visualType": "textbox"}}, 0),
+        vc({"name": "g2", "singleVisualGroup": {"displayName": "G2"}}, 7000),
+        vc({"name": "t2", "parentGroupName": "g2", "singleVisual": {"visualType": "textbox"}}, 1000),
+        vc({"name": "b", "singleVisual": {"visualType": "barChart"}}, 6000),
+    ]
+    vs = _with_groups([describe_visual(c, i) for i, c in enumerate(raw)])
+    assert [v["hidden"] for v in vs] == [True, True, True, False, False, False]
+    # a member draws just above its group, not at the bottom of the page
+    order = [v["name"] for v in sorted(vs, key=lambda v: v["order"])]
+    assert order == ["a", "g", "t", "b", "g2", "t2"]

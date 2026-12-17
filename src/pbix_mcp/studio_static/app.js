@@ -50,7 +50,7 @@ const ICONS = {
 const S = {
   alias: null, state: null, page: 0, fields: null, selected: null, live: true,
   build: { chart: "bar", category: [], values: [], legend: [] }, editing: null,
-  data: {}, queue: [], busy: false, dragging: false, scale: 1, loadingNote: false, painter: null, desktop: false,
+  data: {}, queue: [], busy: false, dragging: false, scale: 1, loadingNote: false, painter: null, desktop: false, showHidden: false,
 };
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs = {}, ...kids) => {
@@ -236,9 +236,12 @@ function renderPage() {
   page.style.transform = `scale(${S.scale})`;
   page.style.marginBottom = `${pg.height * (S.scale - 1)}px`;
   page.style.marginRight = `${pg.width * (S.scale - 1)}px`;
-  const ordered = [...pg.visuals].sort((a, b) => a.z - b.z);
+  // Like Power BI: visuals the report hides (bookmark targets) are not drawn
+  // unless asked for, and members of a group draw just above their group.
+  const shown = pg.visuals.filter((v) => S.showHidden || !v.hidden);
+  const ordered = [...shown].sort((a, b) => (a.order ?? a.z) - (b.order ?? b.z));
   ordered.forEach((v, order) => page.append(visualElement(v, order)));
-  for (const v of pg.visuals) requestData(v);
+  for (const v of shown) requestData(v);
 }
 
 function prettyType(vt) {
@@ -253,7 +256,8 @@ function prettyType(vt) {
 
 function visualElement(v, order) {
   const node = el("div", {
-    class: "visual" + (S.selected === v.index ? " selected" : ""), "data-index": v.index,
+    class: "visual" + (S.selected === v.index ? " selected" : "") + (v.hidden ? " is-hidden" : "")
+      + (v.type === "group" ? " is-group" : ""), "data-index": v.index,
     style: `left:${v.x}px;top:${v.y}px;width:${v.width}px;height:${v.height}px;z-index:${order + 1}`,
   });
   if (v.title) node.append(el("div", { class: "vtitle" }, v.title));
@@ -889,6 +893,12 @@ $("#btn-save").addEventListener("click", async () => {
 
 $("#file-select").addEventListener("change", (e) => openFile(e.target.value));
 $("#live-data").addEventListener("change", (e) => { S.live = e.target.checked; renderPage(); });
+$("#show-hidden").addEventListener("change", (e) => {
+  S.showHidden = e.target.checked;
+  const sel = currentPage() && currentPage().visuals.find((v) => v.index === S.selected);
+  if (sel && sel.hidden && !S.showHidden) select(null);
+  renderPage();
+});
 window.addEventListener("resize", () => { if (S.state) renderPage(); });
 
 setInterval(async () => {
@@ -1138,6 +1148,7 @@ function renderAiLog(state) {
   log.scrollTop = log.scrollHeight;
   $("#ai-send").disabled = state.status === "running";
   $("#ai-stop").hidden = state.status !== "running";
+  $("#ai-continue").hidden = !(state.paused && state.status !== "running");
 }
 
 async function pollAi() {
@@ -1163,6 +1174,13 @@ $("#ai-send").addEventListener("click", async () => {
 });
 $("#ai-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("#ai-send").click(); });
 $("#ai-stop").addEventListener("click", () => api("/api/ai/stop", { alias: S.alias }));
+$("#ai-continue").addEventListener("click", async () => {
+  try {
+    await api("/api/ai/continue", { alias: S.alias, model: $("#ai-model").value });
+    if (!AI.polling) AI.polling = setInterval(() => pollAi().catch(() => {}), 1000);
+    pollAi();
+  } catch (e) { toast(e.message, 7000); }
+});
 $("#ai-clear").addEventListener("click", async () => { await api("/api/ai/reset", { alias: S.alias }); AI.seen = 0; renderAiLog({ status: "idle", log: [] }); });
 
 $("#ai-settings").addEventListener("click", async () => {
@@ -1171,16 +1189,19 @@ $("#ai-settings").addEventListener("click", async () => {
   const key = el("input", { type: "password", placeholder: st.has_owui_api_key ? "•••••• saved — type to replace" : "sk-…", style: "width:100%" });
   const ca = el("input", { type: "text", value: st.owui_ca_bundle || "", placeholder: "Optional: path to your CA certificate (.pem)", style: "width:100%" });
   const label = el("input", { type: "text", value: st.owui_name || "Open WebUI", style: "width:100%" });
+  const steps = el("input", { type: "number", min: "1", max: "200", value: st.assistant_max_steps || 30, style: "width:90px" });
   const msg = el("div", {});
   modal(`${st.owui_name || "Open WebUI"} connection`, el("div", {},
     el("label", { class: "field-label" }, "Display name", label),
     el("label", { class: "field-label" }, "Open WebUI URL", url),
     el("label", { class: "field-label" }, "API key (Settings → Account → API Keys in Open WebUI)", key),
     el("label", { class: "field-label" }, "CA certificate", ca),
+    el("label", { class: "field-label" }, "Steps per message before the assistant pauses (1-200)", steps),
     el("p", { class: "muted" }, `The key is stored in ${st.secret_store}, never in a settings file.`), msg), [
     el("button", { class: "ghost", onclick: closeModal }, "Cancel"),
     el("button", { class: "primary", onclick: async () => {
-      const body = { owui_url: url.value.trim(), owui_ca_bundle: ca.value.trim(), owui_name: label.value.trim() || "Open WebUI" };
+      const body = { owui_url: url.value.trim(), owui_ca_bundle: ca.value.trim(), owui_name: label.value.trim() || "Open WebUI",
+        assistant_max_steps: Math.max(1, Math.min(200, parseInt(steps.value, 10) || 30)) };
       if (key.value.trim()) body.owui_api_key = key.value.trim();
       await api("/api/settings", body);
       try { const { models } = await api("/api/ai/models"); closeModal(); toast(`Connected: ${models.length} model(s).`); loadModels(); }

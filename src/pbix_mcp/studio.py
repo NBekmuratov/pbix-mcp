@@ -165,13 +165,36 @@ def describe_visual(container: dict, index: int) -> dict:
             text = "\n".join("".join(run.get("value", "") for run in p.get("textRuns", [])) for p in paragraphs)
         except (KeyError, IndexError, TypeError):
             text = ""
+    display = single.get("display") or (config.get("singleVisualGroup") or {}).get("display") or {}
     return {
         "index": index, "name": config.get("name", ""), "type": vtype,
+        "hidden": display.get("mode") == "hidden", "parent": config.get("parentGroupName") or "",
         "x": container.get("x", 0), "y": container.get("y", 0),
         "width": container.get("width", 0), "height": container.get("height", 0),
         "z": container.get("z", 0), "title": _title(single), "fields": fields, "text": text,
         "renderable": vtype in CHART_TYPES | CARD_TYPES | {"tableEx", "table", "pivotTable", "matrix", "slicer", "textbox"},
     }
+
+
+def _with_groups(visuals: list[dict]) -> list[dict]:
+    """Resolve groups: hidden flows down to members, and members draw just above their group.
+
+    A grouped visual's ``z`` counts within its group (Desktop restarts at 0),
+    so ordering it by its own ``z`` would put it under the rest of the page,
+    beneath the group's box. ``order`` is the page-level drawing order.
+    """
+    by_name = {v["name"]: v for v in visuals if v["type"] == "group" and v["name"]}
+
+    def root(v: dict, depth: int = 0) -> tuple[bool, float]:
+        parent = by_name.get(v["parent"]) if v["parent"] else None
+        if parent is None or depth > 20:
+            return v["hidden"], float(v["z"])
+        hidden, z = root(parent, depth + 1)
+        return hidden or v["hidden"], z + 0.5 + v["z"] / 1e7
+
+    for v in visuals:
+        v["hidden"], v["order"] = root(v)
+    return visuals
 
 
 # ---------------------------------------------------------------------------
@@ -360,6 +383,8 @@ class Studio:
                 return cast("dict", self.assistant.reset(b.get("alias", "")))
             if action == "stop":
                 return cast("dict", self.assistant.stop(b.get("alias", "")))
+            if action == "continue":
+                return cast("dict", self.assistant.resume(b.get("alias", ""), b.get("model", "")))
         except AssistantError as exc:
             raise StudioError(str(exc)) from exc
         raise StudioError(f"Unknown assistant action {action!r}.")
@@ -487,7 +512,7 @@ class Studio:
         layout = _srv()._get_layout(info["work_dir"]) or {}
         pages = []
         for i, sec in enumerate(layout.get("sections", [])):
-            visuals = [describe_visual(vc, j) for j, vc in enumerate(sec.get("visualContainers", []))]
+            visuals = _with_groups([describe_visual(vc, j) for j, vc in enumerate(sec.get("visualContainers", []))])
             try:
                 sec_config = json.loads(sec.get("config") or "{}")
             except json.JSONDecodeError:

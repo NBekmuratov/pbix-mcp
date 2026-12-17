@@ -155,7 +155,7 @@ def test_loop_runs_tools_on_the_open_report(studio, monkeypatch):
         asst.send(alias, "analyst", "again")
     asst.conversations[alias].status = "idle"
     asst.reset(alias)
-    assert asst.state(alias) == {"status": "idle", "error": "", "log": []}
+    assert asst.state(alias) == {"status": "idle", "error": "", "log": [], "paused": False}
 
 
 def test_loop_reports_errors_and_validates_input(studio, monkeypatch):
@@ -174,3 +174,42 @@ def test_loop_reports_errors_and_validates_input(studio, monkeypatch):
     asst.send(alias, "m", "hi")
     state = _wait(asst, alias)
     assert state["status"] == "error" and "boom" in state["error"]
+
+
+def test_step_limit_pauses_and_continue_resumes(studio, monkeypatch):
+    st, alias = studio
+    st.settings.update({"assistant_max_steps": 2})
+    fake = FakeOpenWebUI([
+        ("pbix_list_fields", {}),
+        ("pbix_get_pages", {}),
+        ("pbix_list_fields", {"table": "Sales"}),
+        "All done.",
+    ])
+    asst = Assistant(st)
+    monkeypatch.setattr(asst, "client", lambda: fake)
+    asst.send(alias, "m", "look around")
+    state = _wait(asst, alias)
+    assert state["paused"] and state["status"] == "idle"
+    assert "Paused after 2 steps" in state["log"][-1]["text"]
+    assert len(fake.requests) == 2
+
+    asst.resume(alias)
+    state = _wait(asst, alias)
+    assert not state["paused"] and state["log"][-1] == {"role": "assistant", "text": "All done."}
+    # resumed with the full history: no second user message, the same system prompt
+    assert [m["role"] for m in fake.requests[-1]].count("user") == 1
+    assert fake.requests[-1][0] == fake.requests[0][0]
+    with pytest.raises(AssistantError, match="Nothing to continue"):
+        asst.resume(alias)
+
+
+def test_repeated_failing_call_stops_the_run(studio, monkeypatch):
+    st, alias = studio
+    bad = ("pbix_add_measure", {"table": "Nope", "name": "X", "expression": "1"})
+    fake = FakeOpenWebUI([bad, bad, bad, "never reached"])
+    asst = Assistant(st)
+    monkeypatch.setattr(asst, "client", lambda: fake)
+    asst.send(alias, "m", "add X")
+    state = _wait(asst, alias)
+    assert "failed 3 times in a row" in state["log"][-1]["text"]
+    assert len(fake.requests) == 3 and not state["paused"]

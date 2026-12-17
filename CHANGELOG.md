@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — PBIX Studio 0.1.2 (tag `studio-v0.1.2`)
+
+- **Visuals that could not be clicked.**
+  - Studio drew the visuals a report hides (`display.mode: hidden`, which Power BI shows only through bookmarks). The visible visuals drawn above them took their clicks. On a real 12-visual page, 5 visuals were unreachable.
+  - Hidden visuals, and members of hidden groups, are now left out like in Power BI. A **Hidden** toggle in the top bar shows them, faded.
+  - A group's box was drawn above its own members, because a member's `z` counts within its group. Groups are now click-through outlines, and members draw just above their group.
+- **The AI assistant stopped after 12 steps.**
+  - The limit is now 30 rounds per message, set in ⚙ (1-200).
+  - Reaching it pauses the run instead of ending it: **Continue** resumes with the same history and knowledge passages.
+  - A run now ends early when the same call fails 3 times in a row, instead of spending the remaining steps on it.
+
 ### Fixed — PBIX Studio 0.1.1 (tag `studio-v0.1.1`)
 
 - **The app froze and then closed shortly after opening.** The object behind `window.pywebview.api` kept the window in a public attribute. pywebview walks every public attribute when the page loads, so it walked the window and then the native WinForms form on the UI thread. That graph has no end, because pythonnet returns a new wrapper on every access. The window froze and a .NET stack overflow killed the process. The reference is now private, and the page sees only the three dialog functions. Before the fix, 27 were exposed, `window.destroy` and `window.evaluate_js` among them.

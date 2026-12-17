@@ -139,7 +139,7 @@ each carries, then base models.
      `pbix_format_visual`.
 3. The tools run locally, on the open report, and each step appears in the
    panel. The canvas and the Data pane refresh as they run. A request stops
-   after 12 tool rounds; **Stop** ends it sooner.
+   after 30 model rounds (set in ⚙) and shows **Continue**, which carries on with the same history; **Stop** ends it sooner. Three identical failing calls in a row end the run.
 
 Nothing is saved until you click **Save as…**.
 

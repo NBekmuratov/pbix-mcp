@@ -24,7 +24,8 @@ import threading
 import time
 from typing import Any, cast
 
-MAX_STEPS = 12
+MAX_STEPS = 30  # default model rounds per message; the assistant_max_steps setting overrides it
+MAX_REPEATS = 3  # the same failing call this many times in a row ends the run
 MAX_TOOL_RESULT = 6000
 CONTEXT_PASSAGES = 4
 
@@ -165,10 +166,13 @@ class Conversation:
         self.status = "idle"
         self.error = ""
         self.stop = False
+        self.paused = False  # hit the step limit; "continue" resumes with the same history
+        self.system: dict = {}
+        self.model = ""
         self.lock = threading.Lock()
 
     def snapshot(self) -> dict:
-        return {"status": self.status, "error": self.error, "log": list(self.log)}
+        return {"status": self.status, "error": self.error, "log": list(self.log), "paused": self.paused}
 
 
 class Assistant:
@@ -187,7 +191,7 @@ class Assistant:
 
     def state(self, alias: str) -> dict:
         conv = self.conversations.get(alias)
-        return conv.snapshot() if conv else {"status": "idle", "error": "", "log": []}
+        return conv.snapshot() if conv else {"status": "idle", "error": "", "log": [], "paused": False}
 
     def reset(self, alias: str) -> dict:
         self.conversations.pop(alias, None)
@@ -207,10 +211,28 @@ class Assistant:
         conv = self.conversations.setdefault(alias, Conversation(alias))
         if conv.status == "running":
             raise AssistantError("The assistant is still working on the previous message.")
-        conv.status, conv.error, conv.stop = "running", "", False
+        conv.status, conv.error, conv.stop, conv.paused = "running", "", False, False
         conv.log.append({"role": "user", "text": text})
         threading.Thread(target=self._run, args=(conv, model, text), daemon=True).start()
         return {"status": "running"}
+
+    def resume(self, alias: str, model: str = "") -> dict:
+        """Carry on after the step limit, with the same history and knowledge passages."""
+        conv = self.conversations.get(alias)
+        if conv is None or not conv.paused:
+            raise AssistantError("Nothing to continue.")
+        if conv.status == "running":
+            raise AssistantError("The assistant is still working.")
+        conv.status, conv.error, conv.stop, conv.paused = "running", "", False, False
+        conv.log.append({"role": "note", "text": "Continuing…"})
+        threading.Thread(target=self._run, args=(conv, model or conv.model, None), daemon=True).start()
+        return {"status": "running"}
+
+    def max_steps(self) -> int:
+        try:
+            return max(1, min(200, int(self.studio.settings.get("assistant_max_steps") or MAX_STEPS)))
+        except (TypeError, ValueError):
+            return MAX_STEPS
 
     # -- the loop ---------------------------------------------------------
 
@@ -223,20 +245,26 @@ class Assistant:
                 f"[{i + 1}] ({p['source']}) {p['text'][:1200]}" for i, p in enumerate(passages))
         return SYSTEM.format(file=state["file"], pages=pages or "(none)", knowledge=knowledge)
 
-    def _run(self, conv: Conversation, model: str, text: str) -> None:
+    def _run(self, conv: Conversation, model: str, text: str | None) -> None:
+        """One run of the tool loop; ``text`` None resumes a paused run."""
         try:
             client = self.client()
             if self._tools is None:
                 self._tools = tool_specs(self.studio.workspace)
             specs, fns = self._tools
             collections = [k["id"] for k in client.knowledge_ids(model)]
-            passages = client.search(collections, text, CONTEXT_PASSAGES)
-            if passages:
-                conv.log.append({"role": "knowledge", "text": f"{len(passages)} passage(s) from "
-                                 + ", ".join(sorted({p['source'] for p in passages}))})
-            system = {"role": "system", "content": self._system(conv.alias, passages)}
-            conv.messages.append({"role": "user", "content": text})
-            for _ in range(MAX_STEPS):
+            if text is not None:
+                passages = client.search(collections, text, CONTEXT_PASSAGES)
+                if passages:
+                    conv.log.append({"role": "knowledge", "text": f"{len(passages)} passage(s) from "
+                                     + ", ".join(sorted({p['source'] for p in passages}))})
+                conv.system = {"role": "system", "content": self._system(conv.alias, passages)}
+                conv.messages.append({"role": "user", "content": text})
+            conv.model = model
+            system = conv.system or {"role": "system", "content": self._system(conv.alias, [])}
+            limit = self.max_steps()
+            last_failure, repeats = "", 0
+            for _ in range(limit):
                 if conv.stop:
                     conv.log.append({"role": "note", "text": "Stopped."})
                     break
@@ -252,8 +280,18 @@ class Assistant:
                     result = self._execute(conv.alias, call, fns, client, collections)
                     conv.messages.append({"role": "tool", "tool_call_id": call.get("id"),
                                           "content": result[:MAX_TOOL_RESULT]})
+                    failed = not conv.log[-1].get("ok", True)
+                    key = json.dumps(call.get("function") or {}, sort_keys=True) if failed else ""
+                    repeats = repeats + 1 if failed and key == last_failure else (1 if failed else 0)
+                    last_failure = key
+                if repeats >= MAX_REPEATS:
+                    conv.log.append({"role": "note", "text": f"Stopped: the same call failed {repeats} times in a "
+                                     "row. Rephrase the request or fix what the error says."})
+                    break
             else:
-                conv.log.append({"role": "note", "text": f"Stopped after {MAX_STEPS} steps."})
+                conv.paused = True
+                conv.log.append({"role": "note", "text": f"Paused after {limit} steps. Continue to let it go on, "
+                                 "or raise the limit in ⚙."})
             conv.status = "idle"
         except Exception as exc:  # noqa: BLE001 - shown in the panel
             conv.status, conv.error = "error", str(exc)

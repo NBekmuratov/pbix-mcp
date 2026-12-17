@@ -22,6 +22,7 @@ DEFAULTS: dict[str, Any] = {
     "owui_url": "",
     "owui_model": "",
     "assistant_eval": False,
+    "assistant_max_steps": 30,
     "owui_ca_bundle": "",
     "pg_host": "",
     "pg_port": 5432,

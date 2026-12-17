@@ -15,6 +15,9 @@
   <label class="toggle" title="Compute visual values with the DAX engine">
     <input type="checkbox" id="live-data" checked> Data
   </label>
+  <label class="toggle" title="Show visuals the report hides (Power BI shows them only through bookmarks)">
+    <input type="checkbox" id="show-hidden"> Hidden
+  </label>
   <button id="btn-model" class="ghost" title="Relationships, calculated columns and tables">Model</button>
   <button id="btn-new-measure" class="ghost">New measure</button>
   <button id="btn-save" class="primary">Save as…</button>
@@ -42,6 +45,7 @@
       <div class="row">
         <button id="ai-send" class="primary">Send</button>
         <button id="ai-stop" class="ghost" hidden>Stop</button>
+        <button id="ai-continue" class="ghost" hidden title="Carry on where the step limit paused it">Continue</button>
         <span class="spacer"></span>
         <button id="ai-clear" class="ghost" title="Start a new conversation">Clear</button>
       </div>

@@ -136,3 +136,9 @@ body.painting .visual:hover { outline: 2px dashed var(--accent); }
 .ai-knowledge { font-size: 11.5px; color: #5c4a00; background: #fff4ce; padding: 2px 6px; border-radius: 4px; }
 .ai-note { font-size: 11.5px; color: var(--muted); font-style: italic; }
 #ai-input { width: 100%; resize: vertical; }
+
+/* Visuals the report hides (shown with the Hidden toggle), and groups: a group
+   is only an outline, so clicks reach the visuals inside it. */
+.visual.is-hidden { opacity: 0.45; border: 1px dashed #a19f9d; }
+.visual.is-group { pointer-events: none; background: transparent; border: 1px dashed #d2d0ce; }
+.visual.is-group .vbody, .visual.is-group .handle { display: none; }
