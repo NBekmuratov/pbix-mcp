@@ -61,6 +61,7 @@ jobs:
           $name = if ($tag) { "PBIX-Studio-$tag-win64" } else { "PBIX-Studio-$short-win64" }
           Compress-Archive -Path "dist\PBIX Studio" -DestinationPath "$name.zip"
           "ZIP=$name.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RELEASE_VERSION=$($tag -replace '^studio-v', '')" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - uses: actions/upload-artifact@v7
         with:
@@ -74,6 +75,6 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: ${{ github.sha }}
-          name: PBIX Studio ${{ env.RELEASE_TAG }}
+          name: PBIX Studio ${{ env.RELEASE_VERSION }}
           body_path: packaging/release-notes.md
           files: ${{ env.ZIP }}
