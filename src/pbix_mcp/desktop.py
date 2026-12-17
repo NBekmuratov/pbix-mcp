@@ -130,7 +130,9 @@ def selftest() -> int:
     token, port = secrets.token_urlsafe(24), _free_port()
     serve(build_app(token, port), port)
     base = f"http://127.0.0.1:{port}"
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+    # never through a proxy: the app is on this machine's loopback, and a corporate
+    # HTTP(S)_PROXY setting would otherwise be asked for 127.0.0.1
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor())
 
     def call(path: str, body: dict | None = None) -> dict:
         data = None if body is None else json.dumps(body).encode()
