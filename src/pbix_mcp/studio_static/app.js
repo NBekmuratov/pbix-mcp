@@ -6,7 +6,7 @@ let PALETTE = [...DEFAULT_PALETTE];
 const GRID = 10;
 
 const CHARTS = {
-  new_card: { label: "Card (new)", vt: "cardVisual", wells: ["values"] },
+  new_card: { label: "Card (new)", vt: "cardVisual", wells: ["values", "references"] },
   card: { label: "Card", vt: "card", wells: ["values"] },
   multi_row_card: { label: "Multi-row", vt: "multiRowCard", wells: ["values"] },
   bar: { label: "Bar", vt: "clusteredBarChart", wells: ["category", "values", "legend"] },
@@ -28,6 +28,7 @@ const WELL_LABELS = {
   matrix: { category: "Rows", legend: "Columns", values: "Values" },
   slicer: { category: "Field" },
   table: { values: "Columns" },
+  new_card: { values: "Value", references: "Reference labels (e.g. PYTD)" },
   pie: { category: "Legend", values: "Values" },
   donut: { category: "Legend", values: "Values" },
 };
@@ -51,7 +52,7 @@ const ICONS = {
 
 const S = {
   alias: null, state: null, page: 0, fields: null, selected: null, live: true,
-  build: { chart: "bar", category: [], values: [], legend: [] }, editing: null,
+  build: { chart: "bar", category: [], values: [], legend: [], references: [] }, editing: null,
   data: {}, queue: [], busy: false, dragging: false, scale: 1, loadingNote: false, painter: null, desktop: false, showHidden: false,
 };
 const $ = (sel) => document.querySelector(sel);
@@ -424,12 +425,31 @@ function drawCard(body, v, d) {
     return body.append(box);
   }
   const it = d.items[0];
+  if (d.references && d.references.length) return drawNewCardWithReferences(body, v, d, it);
   const th = (S.state && S.state.theme) || {};
   const callout = ((th.textClasses && th.textClasses.callout && th.textClasses.callout.fontSize) || 27) * PT;
   const size = Math.max(14, Math.min(callout, v.height / 2.8, v.width / 6.5));
   body.append(el("div", { class: "card-wrap" },
     el("div", { class: "card-value", style: `font-size:${size}px` }, fmtValue(it.value, it.format, true) || "(Blank)"),
     el("div", { class: "card-label" }, it.label)));
+}
+
+function drawNewCardWithReferences(body, v, d, it) {
+  // New card with reference labels: the value and its label, then a row of
+  // reference labels (title over value), as the new card lays them out.
+  const th = (S.state && S.state.theme) || {};
+  const callout = ((th.textClasses && th.textClasses.callout && th.textClasses.callout.fontSize) || 27) * PT;
+  const refs = d.references;
+  const room = body.clientHeight || v.height;  // below the title
+  const size = Math.max(12, Math.min(callout, (room - 70) / 1.4, v.width / 7));
+  const row = el("div", { class: "ref-row" });
+  for (const r of refs) {
+    row.append(el("div", { class: "ref" }, el("div", { class: "ref-title" }, r.label),
+      el("div", { class: "ref-value" }, fmtValue(r.value, r.format || it.format, true) || "(Blank)")));
+  }
+  body.append(el("div", { class: "card-wrap newcard" },
+    el("div", { class: "card-value", style: `font-size:${size}px` }, fmtValue(it.value, it.format, true) || "(Blank)"),
+    el("div", { class: "card-label" }, it.label), row));
 }
 
 function drawTable(body, d) {
@@ -697,7 +717,7 @@ function select(index) {
   const chart = v && VT_TO_CHART[v.type];
   if (v && chart) {
     S.editing = v.index;
-    S.build = { chart, category: [], values: [], legend: [] };
+    S.build = { chart, category: [], values: [], legend: [], references: [] };
     for (const f of v.fields) {
       const ref = fieldRef(f.kind === "measure" ? "measure" : "column", f.table, f.name);
       const item = { ref, kind: f.kind === "measure" ? "measure" : "column", label: f.label };
@@ -706,6 +726,7 @@ function select(index) {
       else if (["Series", "Columns"].includes(f.role)) S.build.legend.push(item);
       else S.build.values.push(item);
     }
+    for (const r of v.references || []) S.build.references.push({ ref: fieldRef("measure", r.table, r.name), kind: "measure", label: r.label });
     $("#viz-title").value = v.title || "";
   } else {
     S.editing = null;
@@ -849,7 +870,7 @@ function renderBuilder() {
   const labels = { ...WELL_LABELS.default, ...(WELL_LABELS[S.build.chart] || {}) };
   const wells = $("#wells");
   wells.innerHTML = "";
-  for (const w of ["category", "legend", "values"]) {
+  for (const w of ["category", "legend", "values", "references"]) {
     if (!chart.wells.includes(w)) { S.build[w] = []; continue; }
     const box = el("div", { class: "well" }, el("div", { class: "well-title" }, labels[w]));
     for (const [i, item] of S.build[w].entries()) {
@@ -875,10 +896,12 @@ function dropOnWell(e, well) {
   const f = JSON.parse(raw);
   const chart = S.build.chart;
   if ((well === "category" || well === "legend") && f.kind === "measure") return toast("Axis, legend, rows and columns need a column.");
+  if (well === "references" && f.kind !== "measure") return toast("A reference label shows a measure, e.g. last year's value.");
   if (well === "values" && f.kind === "column" && !["table", "multi_row_card"].includes(chart)) {
     return toast("Values need a measure here. Create one with + measure (e.g. SUM of the column).");
   }
-  const single = (well === "category" && chart !== "matrix") || well === "legend" || chart === "card" || chart === "new_card";
+  const single = (well === "category" && chart !== "matrix") || well === "legend"
+    || (well === "values" && (chart === "card" || chart === "new_card"));
   const item = { ref: fieldRef(f.kind, f.table, f.name), kind: f.kind,
     label: f.kind === "measure" ? f.name : `${f.table}[${f.name}]` };
   if (single) S.build[well] = [item];
@@ -891,7 +914,7 @@ async function applyBuilder() {
   const body = {
     alias: S.alias, page: S.page, chart: b.chart, title: $("#viz-title").value.trim(),
     category: b.category.map((x) => x.ref)[0] || "", legend: b.legend.map((x) => x.ref)[0] || "",
-    values: b.values.map((x) => x.ref),
+    values: b.values.map((x) => x.ref), references: (b.references || []).map((x) => x.ref),
   };
   const err = $("#viz-error");
   err.hidden = true;
@@ -909,7 +932,7 @@ async function applyBuilder() {
 }
 $("#btn-apply").addEventListener("click", applyBuilder);
 $("#btn-clear").addEventListener("click", () => {
-  S.build = { chart: S.build.chart, category: [], values: [], legend: [] };
+  S.build = { chart: S.build.chart, category: [], values: [], legend: [], references: [] };
   $("#viz-title").value = "";
   select(null);
 });

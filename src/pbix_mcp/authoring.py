@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -389,7 +390,7 @@ def _as_list(value: str | list[str] | None) -> list[str]:
 
 
 def build_visual_config(spec: VisualSpec, category: list[Field], values: list[Field],
-                        legend: list[Field], title: str = "") -> dict:
+                        legend: list[Field], title: str = "", references: list[Field] | None = None) -> dict:
     """Build the ``singleVisual`` config Desktop writes for this binding."""
     sources: dict[str, str] = {}
     select: list[dict] = []
@@ -442,6 +443,17 @@ def build_visual_config(spec: VisualSpec, category: list[Field], values: list[Fi
         single["prototypeQuery"]["OrderBy"] = [{"Direction": 2, "Expression": {"Measure": {
             "Expression": {"SourceRef": {"Source": source_for(measure.table)}}, "Property": measure.name}}}]
         single.update({"objects": {}, "drillFilterOtherVisuals": True, "hasDefaultSort": True})
+        if references:
+            # Reference labels (e.g. PYTD under a YTD callout), as Desktop RS 2026.01
+            # stores them: a measure expression in objects.referenceLabel, tied to the
+            # callout by its queryRef ("metadata") and a field-<guid> id; the
+            # reference measure itself is not in the query.
+            single["objects"]["referenceLabel"] = [{
+                "properties": {"value": {"expr": {"Measure": {
+                    "Expression": {"SourceRef": {"Entity": ref.table}}, "Property": ref.name}}}},
+                "selector": {"data": [{"dataViewWildcard": {"matchingOption": 0}}],
+                             "metadata": measure.query_ref, "id": f"field-{uuid.uuid4()}", "order": i},
+            } for i, ref in enumerate(references)]
     if title:
         literal = "'" + title.replace("'", "''") + "'"
         single["vcObjects"] = {"title": [{"properties": {
@@ -727,7 +739,8 @@ def pbix_add_chart(alias: str, page_index: int, chart: str,
                    values: list[str] | str | None = None,
                    category: str = "", legend: str = "", title: str = "",
                    x: int = -1, y: int = -1, width: int = 0, height: int = 0,
-                   sort_by: str = "", sort_direction: str = "desc") -> str:
+                   sort_by: str = "", sort_direction: str = "desc",
+                   references: list[str] | str | None = None) -> str:
     """Add a chart, card, table, matrix or slicer bound to model fields.
 
     Charts: card, new_card, multi_row_card, bar, stacked_bar, column,
@@ -737,6 +750,8 @@ def pbix_add_chart(alias: str, page_index: int, chart: str,
     Fields: columns as Table[Column] ('Table name'[Column] if it has spaces),
     measures as [Measure]. Examples:
       card:   values=["[Total Amount]"]
+      new_card with reference labels (KPI, e.g. this year vs last year):
+              values=["[Loans YTD]"], references=["[Loans PYTD]", "[Loans YTD vs PYTD %]"]
       bar:    category="Stores[Region]", values=["[Total Amount]"]
       line:   category="Dates[Date]", values=["[Total Amount]"], legend="dimSegments[Segment name]"
       matrix: category="Stores[Store name]" (rows), legend="Dates[Year]" (columns), values=[...]
@@ -761,6 +776,7 @@ def pbix_add_chart(alias: str, page_index: int, chart: str,
         height: Height in pixels, 0 = default for the chart
         sort_by: Optional field of the visual to sort by, e.g. "[Total Amount]"
         sort_direction: "desc" (default) or "asc"
+        references: new_card only: measures shown as reference labels under the value
     """
     srv = _server()
     spec = VISUALS.get((chart or "").strip().lower())
@@ -773,6 +789,11 @@ def pbix_add_chart(alias: str, page_index: int, chart: str,
         vals = [resolve_field(r, fields) for r in _as_list(values)]
         leg = [resolve_field(r, fields) for r in _as_list(legend)]
         check_binding(chart.strip().lower(), spec, cat, vals, leg)
+        refs = [resolve_field(r, fields) for r in _as_list(references)]
+        if refs and spec.visual_type != "cardVisual":
+            raise ValueError("Reference labels belong to new_card only.")
+        if any(r.kind != "measure" for r in refs):
+            raise ValueError("A reference label shows a measure, e.g. references=['[Sales PYTD]'].")
     except ValueError as exc:
         return _error(str(exc))
     except Exception as exc:  # noqa: BLE001
@@ -784,6 +805,8 @@ def pbix_add_chart(alias: str, page_index: int, chart: str,
         return _error(f"Page index {page_index} out of range (0..{len(sections) - 1}).", "NOT_FOUND")
     page = sections[page_index]
     w, h = width or spec.size[0], height or spec.size[1]
+    if refs and not height:
+        h = 200  # room for the reference label row under the value
     if x < 0 or y < 0:
         x, y = free_position(page, w, h, x, y)
 
@@ -795,7 +818,7 @@ def pbix_add_chart(alias: str, page_index: int, chart: str,
         srv._set_layout(info["work_dir"], layout)
         notes.append(f"Page height extended to {page['height']}px to fit the visual.")
 
-    config = build_visual_config(spec, cat, vals, leg, title)
+    config = build_visual_config(spec, cat, vals, leg, title, refs)
     if sort_by:
         try:
             sort_by = resolve_field(sort_by, fields).query_ref

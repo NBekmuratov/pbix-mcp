@@ -175,3 +175,11 @@ body.painting .visual:hover { outline: 2px dashed var(--accent); }
 .kpi-goal { color: #605e5c; font-size: 12px; margin-top: 4px; }
 .card-value { font-weight: 400; }
 .textbox.rich { font-size: 14.67px; line-height: 1.3; color: #252423; }
+/* New card reference labels */
+.newcard { gap: 2px; }
+.ref-row { display: flex; gap: 12px; justify-content: center; margin-top: 6px; padding-top: 5px;
+  border-top: 1px solid #edebe9; }
+.ref { text-align: center; flex: 1 1 0; min-width: 0; max-width: 50%; }
+.ref-title { font-size: 11px; color: #605e5c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.newcard { justify-content: safe center; overflow: hidden; }
+.ref-value { font-size: 14px; font-weight: 600; color: #252423; }

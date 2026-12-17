@@ -305,3 +305,22 @@ def test_new_card_matches_desktop_report_server_shape():
     }
     with pytest.raises(ValueError, match="exactly one measure"):
         a.check_binding("new_card", a.VISUALS["new_card"], [], [measure, measure], [])
+
+
+def test_new_card_reference_labels_match_desktop_shape():
+    """Reference labels (e.g. PYTD under YTD) as Desktop RS 2026.01 stores them."""
+    ytd = a.Field("measure", "Measures", "Loans YTD")
+    pytd = a.Field("measure", "Measures", "Loans PYTD")
+    cfg = a.build_visual_config(a.VISUALS["new_card"], [], [ytd], [], references=[pytd, ytd])["singleVisual"]
+    labels = cfg["objects"]["referenceLabel"]
+    ids = [e["selector"].pop("id") for e in labels]
+    assert all(i.startswith("field-") and len(i) == 42 for i in ids) and len(set(ids)) == 2
+    assert labels[0] == {
+        "properties": {"value": {"expr": {"Measure": {"Expression": {"SourceRef": {"Entity": "Measures"}},
+                                                       "Property": "Loans PYTD"}}}},
+        "selector": {"data": [{"dataViewWildcard": {"matchingOption": 0}}], "metadata": "Measures.Loans YTD",
+                     "order": 0},
+    }
+    assert labels[1]["selector"]["order"] == 1
+    # the reference measure is not part of the card's query
+    assert [s["Name"] for s in cfg["prototypeQuery"]["Select"]] == ["Measures.Loans YTD"]

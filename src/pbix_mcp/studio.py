@@ -177,10 +177,25 @@ def describe_visual(container: dict, index: int, theme: dict | None = None) -> d
         "x": container.get("x", 0), "y": container.get("y", 0),
         "width": container.get("width", 0), "height": container.get("height", 0),
         "z": container.get("z", 0), "title": _title(single), "fields": fields, "text": text,
-        "paragraphs": paragraphs,
+        "paragraphs": paragraphs, "references": _reference_labels(single) if vtype == "cardVisual" else [],
         "renderable": vtype in CHART_TYPES | CARD_TYPES | {"tableEx", "table", "pivotTable", "matrix", "slicer", "textbox"},
         **(_styles(theme, vtype, single) if theme is not None else {}),
     }
+
+
+def _reference_labels(single: dict) -> list[dict]:
+    """The new card's reference labels (objects.referenceLabel), in their order."""
+    out: list[dict] = []
+    for entry in (single.get("objects") or {}).get("referenceLabel") or []:
+        try:
+            m = entry["properties"]["value"]["expr"]["Measure"]
+            table = m["Expression"]["SourceRef"].get("Entity", "")
+            sel = entry.get("selector") or {}
+            out.append({"kind": "measure", "table": table, "name": m["Property"], "label": f"[{m['Property']}]",
+                        "for": sel.get("metadata", ""), "order": sel.get("order", len(out))})
+        except (KeyError, TypeError):
+            continue
+    return sorted(out, key=lambda r: r["order"])
 
 
 def _styles(theme: dict, vtype: str, single: dict) -> dict:
@@ -643,7 +658,8 @@ class Studio:
                 alias, page, body.get("chart", ""), values=body.get("values") or [],
                 category=body.get("category", ""), legend=body.get("legend", ""), title=body.get("title", ""),
                 x=int(body.get("x", -1)), y=int(body.get("y", -1)),
-                width=int(body.get("width", 0)), height=int(body.get("height", 0))))
+                width=int(body.get("width", 0)), height=int(body.get("height", 0)),
+                references=body.get("references") or None))
 
     def add_page(self, alias: str, name: str) -> dict:
         with self.lock:
@@ -953,9 +969,15 @@ class Studio:
             if not values:
                 return {"kind": "message", "text": "Nothing to show."}
             vals = self._scalar(alias, [names[i] for i, _ in values], filters)
-            return {"kind": "card", "items": [{"label": f["label"].strip("[]") if f["kind"] == "measure"
-                                               else f["label"], "value": v, "format": fmt(f)}
-                                              for (_, f), v in zip(values, vals)]}
+            out = {"kind": "card", "items": [{"label": f["label"].strip("[]") if f["kind"] == "measure"
+                                              else f["label"], "value": v, "format": fmt(f)}
+                                             for (_, f), v in zip(values, vals)]}
+            refs = vis.get("references") or []
+            if refs:
+                ref_vals = self._scalar(alias, [r["name"] for r in refs], filters)
+                out["references"] = [{"label": r["name"], "value": v, "format": fmt(r)}
+                                     for r, v in zip(refs, ref_vals)]
+            return out
 
         if vtype == "slicer":
             ref = self._column_ref(ctx, groups[0])

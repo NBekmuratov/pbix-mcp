@@ -211,3 +211,19 @@ def test_hidden_visuals_and_groups():
     # a member draws just above its group, not at the bottom of the page
     order = [v["name"] for v in sorted(vs, key=lambda v: v["order"])]
     assert order == ["a", "g", "t", "b", "g2", "t2"]
+
+
+def test_new_card_reference_labels_are_read_back():
+    from pbix_mcp.studio import describe_visual
+
+    single = {"visualType": "cardVisual", "projections": {"Data": [{"queryRef": "M.Loans YTD"}]},
+              "objects": {"referenceLabel": [
+                  {"properties": {"value": {"expr": {"Measure": {"Expression": {"SourceRef": {"Entity": "M"}},
+                                                                 "Property": "Loans PYTD"}}}},
+                   "selector": {"metadata": "M.Loans YTD", "id": "field-x", "order": 1}},
+                  {"properties": {"value": {"expr": {"Measure": {"Expression": {"SourceRef": {"Entity": "M"}},
+                                                                 "Property": "Loans LY"}}}},
+                   "selector": {"metadata": "M.Loans YTD", "id": "field-y", "order": 0}}]}}
+    v = describe_visual({"config": json.dumps({"singleVisual": single})}, 0)
+    assert [r["name"] for r in v["references"]] == ["Loans LY", "Loans PYTD"]
+    assert v["references"][0]["table"] == "M" and v["references"][0]["for"] == "M.Loans YTD"

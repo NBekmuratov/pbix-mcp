@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — PBIX Studio 0.1.5 (tag `studio-v0.1.5`): reference labels on the new card
+
+- `pbix_add_chart(chart="new_card", values=["[Loans YTD]"], references=["[Loans PYTD]", ...])` adds reference labels, the "YTD vs PYTD" line under a KPI value.
+- Each label is stored as Desktop for Report Server 2026.01 stores it: a measure expression in `objects.referenceLabel`, tied to the callout by its queryRef, a `field-<guid>` id and an order. A card made this way matches a Desktop-saved one field for field, apart from the id.
+- Studio's builder has a **Reference labels** well for **Card (new)**, and editing a card keeps its labels.
+- The canvas draws the labels under the value with their own values.
+- The AI assistant gets the `references` argument.
+
 ### Added — PBIX Studio 0.1.4 (tag `studio-v0.1.4`): the new Card visual
 
 - `pbix_add_chart(chart="new_card")` writes Power BI's new Card visual (`cardVisual`), and Studio's builder lists it as **Card (new)**.
