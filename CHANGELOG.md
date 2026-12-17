@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — MCP server audit (PBIX Studio 0.1.10, tag `studio-v0.1.10`)
+
+- **Cross-site requests.**
+  - Without a token (the default for `pbix-studio` on localhost), any web page open in the user's browser could change and save reports through the Studio API. A `text/plain` POST needs no CORS preflight, and the API read JSON bodies whatever their type. Demonstrated: a POST from a foreign `Origin` deleted a visual.
+  - The Studio routes also had no `Host` check, so DNS rebinding could read report data.
+  - New `LocalOnlyMiddleware`, in the web server and the desktop app, token or not: an allowed `Host`, no foreign `Origin`, and `application/json` POSTs to the API.
+- **A slow tool froze the server.** The MCP SDK runs synchronous tools on its event loop, so the first evaluation (model load, about 60 s on a 300 MB report) blocked every other client and the Studio UI. Tools now run on worker threads; during that load the Studio answered 16 calls, the slowest in 3.4 s.
+- **Racing edits.** MCP tools, the Studio and its assistant now share one edit lock and one DAX-engine lock, so their changes to one open report no longer interleave.
+- **Backups on overwrite.** `pbix_save(overwrite=true)` claimed to keep a backup but did so only when overwriting the opened file. It now keeps `<name>.bak` of whatever file it replaces.
+- **Destructive-action hints.** `pbix_remove_visual`, `pbix_datamodel_remove_measure` and `pbix_save` are annotated `destructiveHint`, so MCP clients can ask before running them.
+- **New `pbix_evaluate_by` tool:** measures per value of one column, with simple `Table[Column]` filters and capped output. `pbix_evaluate_dax` keeps all its options.
+- **Proxy bypass.** The desktop self-test never sends loopback requests through an `HTTP(S)_PROXY`.
+- **Docs.** `docs/authoring.md` gains a Security section.
+
 ### Changed — PBIX Studio 0.1.9 (tag `studio-v0.1.9`): chart rendering, resizing, Markdown in the assistant
 
 **Charts**

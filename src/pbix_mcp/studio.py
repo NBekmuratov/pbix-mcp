@@ -339,8 +339,10 @@ class Studio:
             settings = Settings(os.path.join(self.workspace, ".pbix-studio-settings.json")) if not desktop \
                 else Settings()
         self.settings = settings
-        self.lock = threading.RLock()  # layout and model edits
-        self.engine_lock = threading.RLock()  # DAX engine (shared cached context)
+        # shared with the MCP tools (authoring.EDIT_LOCK / ENGINE_LOCK), so MCP clients,
+        # this UI and its assistant take turns on the same report; always taken in this order
+        self.lock = authoring.EDIT_LOCK  # layout and model edits
+        self.engine_lock = authoring.ENGINE_LOCK  # DAX engine (shared cached context)
         self._data_cache: dict[tuple, dict] = {}
         self._temp_seq = 0
         self.jobs: dict[str, dict] = {}
@@ -1168,6 +1170,50 @@ class Studio:
 # ---------------------------------------------------------------------------
 # HTTP app
 # ---------------------------------------------------------------------------
+
+class LocalOnlyMiddleware:
+    """Refuse requests a web page on another site could make.
+
+    The Studio API changes and saves reports. Without this, any site open in
+    the user's browser could POST to it (a text/plain "simple" request needs no
+    CORS preflight) and, through DNS rebinding, read report data. Three checks,
+    on every HTTP request:
+
+    * the Host header must be one this server answers as (DNS rebinding);
+    * an Origin header, when present, must be one of those hosts;
+    * a POST to the Studio API must be application/json, which a cross-site
+      page cannot send without a preflight that this server never approves.
+    """
+
+    def __init__(self, app, allowed_hosts: list[str]) -> None:
+        self.app = app
+        self.hosts = {h.lower() for h in allowed_hosts}
+        self.origins = {f"http://{h}" for h in self.hosts} | {f"https://{h}" for h in self.hosts}
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = dict(scope.get("headers") or [])
+        host = headers.get(b"host", b"").decode("latin-1").lower()
+        origin = headers.get(b"origin", b"").decode("latin-1").lower()
+        ctype = headers.get(b"content-type", b"").decode("latin-1").split(";")[0].strip().lower()
+        reason = ""
+        if self.hosts and host not in self.hosts:
+            reason = "host not allowed"
+        elif origin and origin != "null" and origin not in self.origins:
+            reason = "cross-site request refused"
+        elif origin == "null":
+            reason = "cross-site request refused"
+        elif scope.get("method") == "POST" and scope.get("path", "").startswith("/api/") and ctype != "application/json":
+            reason = "send JSON with Content-Type: application/json"
+        if not reason:
+            await self.app(scope, receive, send)
+            return
+        status = 415 if reason.startswith("send JSON") else 403
+        await send({"type": "http.response.start", "status": status, "headers": [(b"content-type", b"text/plain")]})
+        await send({"type": "http.response.body", "body": reason.encode()})
+
 
 def build_studio_routes(studio: Studio):
     """Starlette routes for the studio UI and API."""

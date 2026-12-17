@@ -98,7 +98,9 @@ def build_app(token: str, port: int, open_mcp: bool = False):
         app.router.routes[0:0] = build_studio_routes(studio)
     else:
         app = Starlette(routes=build_studio_routes(studio))
-    return BearerTokenMiddleware(app, token)
+    from pbix_mcp.studio import LocalOnlyMiddleware
+
+    return LocalOnlyMiddleware(BearerTokenMiddleware(app, token), [f"127.0.0.1:{port}", f"localhost:{port}"])
 
 
 def serve(app, port: int) -> threading.Thread:

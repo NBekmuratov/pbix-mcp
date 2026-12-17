@@ -245,8 +245,15 @@ class TestServer:
         assert names == set(a.PASSTHROUGH_TOOLS) | set(a.EVAL_TOOLS) | {
             "pbix_list_files", "pbix_open", "pbix_save", "pbix_list_fields", "pbix_validate_dax",
             "pbix_add_measure", "pbix_update_measure", "pbix_add_chart", "pbix_add_calculated_table",
-            "pbix_add_calculated_column", "pbix_add_relationship"}
+            "pbix_add_calculated_column", "pbix_add_relationship", "pbix_evaluate_by"}
         assert "pbix_get_password" not in names
+        tools = {t.name: t for t in asyncio.run(app.list_tools())}
+        # removals and overwriting saves are flagged, so clients can ask before running them
+        assert tools["pbix_remove_visual"].annotations.destructiveHint
+        assert tools["pbix_datamodel_remove_measure"].annotations.destructiveHint
+        assert tools["pbix_save"].annotations.destructiveHint
+        assert not tools["pbix_add_chart"].annotations.destructiveHint
+        assert tools["pbix_list_fields"].annotations.readOnlyHint
         save = next(t for t in asyncio.run(app.list_tools()) if t.name == "pbix_save")
         assert "strip_sensitivity_label" not in save.inputSchema["properties"]
 
@@ -324,3 +331,68 @@ def test_new_card_reference_labels_match_desktop_shape():
     assert labels[1]["selector"]["order"] == 1
     # the reference measure is not part of the card's query
     assert [s["Name"] for s in cfg["prototypeQuery"]["Select"]] == ["Measures.Loans YTD"]
+
+
+def test_tools_run_off_the_event_loop_under_the_shared_locks(tmp_path, monkeypatch):
+    """A slow tool froze every client: the SDK ran sync tools on its event loop."""
+    import threading
+
+    seen = {}
+
+    def probe(alias: str) -> str:
+        seen["thread"] = threading.current_thread() is not threading.main_thread()
+        seen["locked"] = a.EDIT_LOCK._is_owned() and a.ENGINE_LOCK._is_owned()
+        return json.dumps({"success": True, "message": "ok"})
+
+    wrapped = a._threaded(probe)
+    assert asyncio.iscoroutinefunction(wrapped)
+    assert asyncio.run(wrapped(alias="x")) == json.dumps({"success": True, "message": "ok"})
+    assert seen == {"thread": True, "locked": True}
+    # the Studio uses the very same locks
+    from pbix_mcp.studio import Studio
+
+    st = Studio(str(tmp_path))
+    assert st.lock is a.EDIT_LOCK and st.engine_lock is a.ENGINE_LOCK
+
+
+def test_overwriting_any_workspace_file_keeps_a_backup(tmp_path):
+    from pbix_mcp.builder import PBIXBuilder
+
+    b = PBIXBuilder("Keep")
+    b.add_table("T", [{"name": "A", "data_type": "Int64"}], rows=[{"A": 1}])
+    b.save(str(tmp_path / "src.pbix"))
+    (tmp_path / "other.pbix").write_bytes(b"precious")
+    tools = {f.__name__: f for f in a.make_file_tools(str(tmp_path))}
+    assert json.loads(tools["pbix_open"]("src.pbix", "keep"))["success"]
+    try:
+        out = json.loads(tools["pbix_save"]("keep", "other.pbix", overwrite=True))
+        assert out["success"], out
+        assert (tmp_path / "other.pbix.bak").read_bytes() == b"precious"
+    finally:
+        server.pbix_close("keep", force=True)
+
+
+def test_evaluate_by_groups_and_filters(tmp_path):
+    from pbix_mcp.builder import PBIXBuilder
+
+    b = PBIXBuilder("Eval")
+    b.add_table("Sales", [{"name": "Region", "data_type": "String"}, {"name": "Year", "data_type": "Int64"},
+                          {"name": "Amount", "data_type": "Double"}],
+                rows=[{"Region": "N", "Year": 2025, "Amount": 1.0}, {"Region": "N", "Year": 2026, "Amount": 2.0},
+                      {"Region": "S", "Year": 2026, "Amount": 5.0}])
+    b.add_measure("Sales", "Total", "SUM(Sales[Amount])")
+    b.save(str(tmp_path / "e.pbix"))
+    server.pbix_open(str(tmp_path / "e.pbix"), "ev")
+    try:
+        overall = json.loads(a.pbix_evaluate_by("ev", "Total"))
+        assert overall["data"]["values"] == {"Total": 8.0}
+        grouped = json.loads(a.pbix_evaluate_by("ev", "Total", by="Sales[Region]"))
+        assert grouped["message"].splitlines() == ["Region | Total", "S | 5.0", "N | 3.0"]
+        filtered = json.loads(a.pbix_evaluate_by("ev", "Total", by="Sales[Region]", filters='{"Sales[Year]": [2026]}'))
+        assert filtered["message"].splitlines()[1:] == ["S | 5.0", "N | 2.0"]
+        top1 = json.loads(a.pbix_evaluate_by("ev", "Total", by="Sales[Region]", top=1))
+        assert "1 more groups" in top1["message"]
+        bad = json.loads(a.pbix_evaluate_by("ev", "Nope"))
+        assert not bad["success"]
+    finally:
+        server.pbix_close("ev", force=True)

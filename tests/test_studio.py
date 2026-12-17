@@ -270,3 +270,21 @@ def test_chart_order_follows_the_visual_sort():
     single = {"prototypeQuery": {"From": [{"Name": "d", "Entity": "D"}], "OrderBy": [
         {"Direction": 1, "Expression": {"Column": {"Expression": {"SourceRef": {"Source": "d"}}, "Property": "Month"}}}]}}
     assert visual_sort(single) == [{**cat, "dir": "asc"}]
+
+
+def test_local_only_guard_blocks_cross_site_requests(tmp_path):
+    """Without a token, a page on another site could POST to the API (text/plain needs no preflight)."""
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from pbix_mcp.studio import LocalOnlyMiddleware
+
+    app = LocalOnlyMiddleware(Starlette(routes=build_studio_routes(Studio(str(tmp_path)))), ["testserver"])
+    with TestClient(app) as c:
+        assert c.get("/api/files").status_code == 200
+        assert c.post("/api/close", content='{"alias": "x"}', headers={"Content-Type": "text/plain"}).status_code == 415
+        assert c.post("/api/close", json={"alias": "x"}, headers={"Origin": "http://evil.example"}).status_code == 403
+        assert c.post("/api/close", json={"alias": "x"}, headers={"Origin": "null"}).status_code == 403
+        assert c.get("/api/files", headers={"Host": "evil.example"}).status_code == 403
+        # same-origin JSON from the page itself goes through to the API
+        assert c.post("/api/close", json={"alias": "x"}, headers={"Origin": "http://testserver"}).status_code != 403

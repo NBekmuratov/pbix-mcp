@@ -150,7 +150,7 @@ def tool_specs(workspace: str) -> tuple[list[dict], dict[str, Any]]:
         schema.pop("title", None)
         specs.append({"type": "function", "function": {"name": name, "description": (tool.description or "")[:900],
                                                        "parameters": schema}})
-        fns[name] = tool.fn
+        fns[name] = getattr(tool.fn, "__wrapped__", tool.fn)  # the plain function; callers hold the locks
     specs.append({"type": "function", "function": {
         "name": "search_knowledge",
         "description": "Search the knowledge bases (data definitions, KPI methodology) for this preset.",

@@ -8,7 +8,7 @@ llama.cpp, Ollama or vLLM behind Open WebUI:
 
 | | `pbix-mcp-server` | `pbix-mcp-authoring` |
 |---|---|---|
-| Tools | 134 | 22 |
+| Tools | 134 | 23 |
 | Tool schema | ~33K tokens | ~5.4K tokens |
 | Visual binding | raw `prototypeQuery` JSON | `category="Stores[Region]"`, `values=["[Total]"]` |
 | DAX written to a measure | any text, unchecked | checked first: brackets, strings, functions, tables, columns, measures |
@@ -28,7 +28,8 @@ llama.cpp, Ollama or vLLM behind Open WebUI:
 | `pbix_add_chart` | card, new_card (the new Card visual, one measure), multi_row_card, bar, stacked_bar, column, stacked_column, line, area, stacked_area, pie, donut, table, matrix, slicer |
 | `pbix_move_visual`, `pbix_remove_visual`, `pbix_format_visual` | Layout and formatting |
 | `pbix_add_calculated_table`, `pbix_add_calculated_column`, `pbix_add_relationship` | Modeling, written into the existing model in place (see [desktop-app.md](desktop-app.md#modeling)) |
-| `pbix_evaluate_dax` | Measure values (leave out with `--no-eval`) |
+| `pbix_evaluate_dax` | Measure values with every option: report slicer defaults, page scope, ISINSCOPE grouping (leave out with `--no-eval`) |
+| `pbix_evaluate_by` | Measures per value of one column, with simple filters, e.g. `by="dimBranches[Region]"`, `filters={"Dates[Year]": [2026]}`; unfiltered otherwise, largest groups first (leave out with `--no-eval`) |
 
 `pbix_add_chart` places a visual in the first free slot (rows fill left to
 right), grows the page downward when needed, and reports the report-level
@@ -123,6 +124,18 @@ place instead of reloading it.
 4. `pbix_get_pages` / `pbix_add_page`, then `pbix_add_chart`.
 5. `pbix_save` under a new name. A person opens it in Power BI Desktop and
    reviews it before it replaces anything.
+
+## Security
+
+- **Localhost by default.** Over HTTP the server listens on 127.0.0.1. It refuses another address unless `PBIX_MCP_TOKEN` is set.
+- **Token.** With `PBIX_MCP_TOKEN` set, every request needs `Authorization: Bearer <token>`, or the Studio cookie, which is set once from `/studio?token=…`.
+- **Cross-site protection, token or not.** A request must name an allowed host (`127.0.0.1` / `localhost` on the port, plus `--allowed-host`). One that carries another site's `Origin` is refused, and POSTs to the Studio API must be `application/json`. This stops web pages open in the same browser from changing reports, and stops DNS rebinding from reading them.
+- **Workspace confinement.** File names are confined to `--workspace` (`..` and symlinks that leave it are refused). `pbix_save` with `overwrite=true` keeps the replaced file as `<name>.bak`.
+- **Destructive tools are flagged.** `pbix_remove_visual`, `pbix_datamodel_remove_measure` and `pbix_save` carry `destructiveHint`, so clients can ask before running them.
+- **Concurrency.** Tools run on worker threads, so a slow one (the first evaluation loads the model) does not freeze other clients or the Studio. They share one edit lock and one engine lock with the Studio and its assistant.
+- **No row-level security.** Evaluations do not apply the report's RLS roles: whoever can call the tools sees all the data in the .pbix, as anyone who can open the file in Desktop does.
+- **Plain HTTP.** On another interface the token travels in clear text. Keep the server on localhost, or put it behind your TLS reverse proxy.
+- **The full server stays local.** The full `pbix-mcp-server` (134 tools) has no workspace confinement and includes password extraction and sensitivity-label removal. Use it over stdio on your own machine only, never as an Open WebUI tool server.
 
 ## Limits
 

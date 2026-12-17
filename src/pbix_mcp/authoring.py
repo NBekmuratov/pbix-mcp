@@ -20,9 +20,12 @@ visuals authored by Power BI Desktop for Report Server (January 2026).
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
+import shutil
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -997,11 +1000,93 @@ def make_file_tools(workspace: str) -> list[Callable[..., str]]:
         if os.path.exists(path) and not overwrite:
             return _error(f"{file_name} exists. Pick a new name or pass overwrite=true.", "FILE_EXISTS")
         try:
+            if os.path.exists(path):
+                # keep the replaced file, whichever it is (the base tool only backs up the opened one)
+                shutil.copy2(path, path + ".bak")
             return cast("str", _server().pbix_save(alias, path, overwrite=overwrite, backup=True))
         except Exception as exc:  # noqa: BLE001
             return _error(str(exc), "SAVE_FAILED")
 
     return [pbix_list_files, pbix_open, pbix_save]
+
+
+def pbix_evaluate_by(alias: str, measures: str, by: str = "", filters: str = "", top: int = 50) -> str:
+    """Compute measures per value of one column (or overall), with simple filters: "loans by branch".
+
+    The quick way to check a measure's numbers; pbix_evaluate_dax has the full options
+    (report slicer defaults, page scope, ISINSCOPE grouping).
+
+    Values are unfiltered unless you pass filters (the report's slicers are not applied).
+
+    Args:
+        alias: The alias of the open file
+        measures: Comma-separated measure names, e.g. "Total Loans, NPL Ratio"
+        by: Optional column to group by, e.g. "dimBranches[Region]"
+        filters: Optional JSON object of column -> allowed values, e.g. {"Dates[Year]": [2026]}
+        top: Most groups to return, largest first by the first measure (default 50, max 500)
+    """
+    srv = _server()
+    try:
+        info = srv._ensure_open(alias)
+        fields = model_fields(info)
+        names = [m.strip().strip("[]") for m in measures.split(",") if m.strip()]
+        if not names:
+            raise ValueError("Name at least one measure, e.g. measures=\"Total Loans\".")
+        for n in names:
+            resolve_field(f"[{n}]", fields)  # unknown or column names fail with a clear hint
+        flt: dict = {}
+        if filters.strip():
+            try:
+                raw = json.loads(filters)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f'filters must be a JSON object like {{"Dates[Year]": [2026]}} ({exc.msg}).') from exc
+            if not isinstance(raw, dict):
+                raise ValueError('filters must be a JSON object like {"Dates[Year]": [2026]}.')
+            for key, vals in raw.items():
+                col = resolve_field(key, fields)
+                if col.kind != "column":
+                    raise ValueError(f"{key} is a measure; filters take columns.")
+                flt[f"{col.table}.{col.name}"] = vals if isinstance(vals, list) else [vals]
+        top = max(1, min(500, int(top or 50)))
+    except ValueError as exc:
+        return _error(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), "FILE_NOT_OPEN")
+    flt_json = json.dumps(flt) if flt else ""
+    if not by.strip():
+        out = json.loads(srv.pbix_evaluate_dax(alias, ",".join(names), filter_context=flt_json,
+                                              apply_default_filters=False))
+        if not out.get("success"):
+            return json.dumps(out)
+        vals = {r.get("name"): r.get("value") for r in out.get("results") or []}
+        return ToolResponse.ok("\n".join(f"{n}: {vals.get(n)}" for n in names),
+                               data={"values": vals, "filters": flt}).to_text()
+    try:
+        col = resolve_field(by, fields)
+        if col.kind != "column":
+            raise ValueError(f"by takes a column, e.g. by=\"dimBranches[Region]\"; {by} is a measure.")
+    except ValueError as exc:
+        return _error(str(exc))
+    out = json.loads(srv.pbix_evaluate_dax_grouped(alias, ",".join(names), f"{col.table}.{col.name}",
+                                                  filter_context=flt_json, max_groups=3500))
+    if not out.get("success"):
+        return json.dumps(out)
+    groups = (out.get("data") or {}).get("groups") or []
+    first = names[0]
+
+    def size(g):
+        v = (g.get("values") or {}).get(first)
+        return -v if isinstance(v, (int, float)) else float("inf")
+
+    groups = sorted(groups, key=size)
+    shown = groups[:top]
+    lines = [" | ".join([col.name] + names)]
+    for g in shown:
+        key = next(iter((g.get("key") or {}).values()), None)
+        lines.append(" | ".join([str(key)] + [str((g.get("values") or {}).get(n)) for n in names]))
+    note = f"\n({len(groups) - len(shown)} more groups; raise top to see them)" if len(groups) > len(shown) else ""
+    return ToolResponse.ok("\n".join(lines) + note,
+                           data={"rows": len(shown), "total_groups": len(groups), "filters": flt}).to_text()
 
 
 # Tools re-exported unchanged from the full server.
@@ -1010,7 +1095,7 @@ PASSTHROUGH_TOOLS = (
     "pbix_get_page_visuals", "pbix_add_page", "pbix_move_visual", "pbix_remove_visual",
     "pbix_format_visual", "pbix_datamodel_remove_measure",
 )
-EVAL_TOOLS = ("pbix_evaluate_dax",)
+EVAL_TOOLS = ("pbix_evaluate_dax",)  # passed through unchanged from the full server
 AUTHORING_TOOLS = (pbix_list_fields, pbix_validate_dax, pbix_add_measure, pbix_update_measure, pbix_add_chart,
                    pbix_add_calculated_table, pbix_add_calculated_column, pbix_add_relationship)
 
@@ -1026,30 +1111,62 @@ Columns are Table[Column] ('Table name'[Column] with spaces); measures are [Meas
 """
 
 
+# One lock for report edits and one for the DAX engine, shared with pbix Studio
+# (studio.Studio uses these) so MCP calls, the Studio UI and its assistant take
+# turns on the same open report. Always taken in this order.
+EDIT_LOCK = threading.RLock()
+ENGINE_LOCK = threading.RLock()
+
+DESTRUCTIVE = {"pbix_remove_visual", "pbix_datamodel_remove_measure"}
+
+
+def _threaded(fn: Callable[..., str]) -> Callable[..., Any]:
+    """Run a tool on a worker thread under the shared locks.
+
+    The MCP SDK calls synchronous tools on its event loop: a slow tool (the
+    first DAX evaluation loads the model) froze every client and the Studio UI,
+    and MCP edits could interleave with Studio's on the same report.
+    """
+    @functools.wraps(fn)
+    async def run(**kwargs: Any) -> str:
+        import anyio
+
+        def call() -> str:
+            with EDIT_LOCK, ENGINE_LOCK:
+                return fn(**kwargs)
+        return await anyio.to_thread.run_sync(call)
+    return run
+
+
 def build_authoring_server(workspace: str, include_eval: bool = True, **settings: Any):
     """Create a FastMCP server exposing only the curated authoring tools."""
     from mcp.server.fastmcp import FastMCP
+    from mcp.types import ToolAnnotations
 
     srv = _server()
     registered = {t.name: t for t in srv.mcp._tool_manager.list_tools()}
     app = FastMCP("pbix-mcp-authoring", instructions=INSTRUCTIONS, **settings)
 
+    def hints(name: str, read_only: bool) -> ToolAnnotations:
+        return ToolAnnotations(readOnlyHint=read_only, destructiveHint=name in DESTRUCTIVE or name == "pbix_save",
+                               idempotentHint=read_only, openWorldHint=False)
+
     for name in PASSTHROUGH_TOOLS + (EVAL_TOOLS if include_eval else ()):
         tool = registered[name]
-        app.add_tool(tool.fn, name=name, description=tool.description, annotations=tool.annotations)
-    from mcp.types import ToolAnnotations
-
-    reads = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
-    writes = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
-    for fn in make_file_tools(workspace) + list(AUTHORING_TOOLS):
-        read_only = fn.__name__ in ("pbix_list_files", "pbix_list_fields", "pbix_validate_dax", "pbix_open")
-        app.add_tool(fn, name=fn.__name__, annotations=reads if read_only else writes)
+        ann = tool.annotations
+        if name in DESTRUCTIVE:
+            ann = hints(name, False)
+        app.add_tool(_threaded(tool.fn), name=name, description=tool.description,
+                     annotations=ann)
+    read_names = ("pbix_list_files", "pbix_list_fields", "pbix_validate_dax", "pbix_open", "pbix_evaluate_by")
+    for fn in make_file_tools(workspace) + list(AUTHORING_TOOLS) + ([pbix_evaluate_by] if include_eval else []):
+        app.add_tool(_threaded(fn), name=fn.__name__, annotations=hints(fn.__name__, fn.__name__ in read_names))
 
     # Present only when OPENWEBUI_URL and OPENWEBUI_API_KEY are set (see pbix_mcp.openwebui).
     from pbix_mcp.openwebui import make_sync_tool
 
     sync_tool = make_sync_tool(workspace)
     if sync_tool:
-        app.add_tool(sync_tool, name="pbix_sync_knowledge", annotations=ToolAnnotations(
+        app.add_tool(_threaded(sync_tool), name="pbix_sync_knowledge", annotations=ToolAnnotations(
             readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
     return app

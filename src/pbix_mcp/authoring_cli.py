@@ -128,6 +128,9 @@ def main(argv: list[str] | None = None) -> None:
         app.router.routes[0:0] = build_studio_routes(Studio(workspace))
     if token:
         app = BearerTokenMiddleware(app, token)
+    from pbix_mcp.studio import LocalOnlyMiddleware
+
+    app = LocalOnlyMiddleware(app, allowed)  # Host / Origin / JSON checks, token or not
 
     import uvicorn
 
