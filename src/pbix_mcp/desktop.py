@@ -160,7 +160,18 @@ def selftest() -> int:
             checks.append("edit+save" if os.path.getsize(out) > 0 else "SAVE EMPTY")
     except Exception as exc:  # noqa: BLE001 - reported, and the exit code says it failed
         checks.append(f"FAILED: {exc}")
-    ok = all(c in ("page", "edit+save") for c in checks)
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        # the native window loads .NET through pythonnet: prove that works on this
+        # build, after clearing any download mark (as the app does at startup)
+        cleared = unblock_bundle(getattr(sys, "_MEIPASS", os.path.dirname(sys.executable)))
+        try:
+            import clr  # noqa: F401 - loads Python.Runtime.dll into .NET Framework
+            from System import Environment  # type: ignore[import-not-found]
+
+            checks.append(f".NET {Environment.Version} (cleared {cleared} marks)")
+        except Exception as exc:  # noqa: BLE001
+            checks.append(f".NET FAILED: {type(exc).__name__}: {exc}")
+    ok = all(c in ("page", "edit+save") or c.startswith(".NET ") and "FAILED" not in c for c in checks)
     print("selftest:", "ok" if ok else "FAILED", "|", ", ".join(checks),
           "| psycopg", _has("psycopg"), "| openpyxl", _has("openpyxl"), "| webview", _has("webview"),
           "| keyring", _has("keyring"), flush=True)
@@ -227,26 +238,64 @@ def main(argv: list[str] | None = None) -> int:
     if args.mcp:
         print(f"MCP endpoint: http://127.0.0.1:{port}/mcp (Authorization: Bearer {token})", flush=True)
 
+    if args.browser:
+        return _run_in_browser(url, port)
+    if getattr(sys, "frozen", False):
+        unblocked = unblock_bundle(getattr(sys, "_MEIPASS", os.path.dirname(sys.executable)))
+        if unblocked:
+            print(f"Cleared the download mark from {unblocked} bundled file(s).", flush=True)
     try:
-        if args.browser:
-            raise ImportError
         import webview
-    except ImportError:
-        import webbrowser
 
-        webbrowser.open(url)
-        print(f"{APP_NAME} is running at http://127.0.0.1:{port}/studio. Press Ctrl+C to quit.", flush=True)
-        try:
-            while True:
-                time.sleep(3600)
-        except KeyboardInterrupt:
-            return 0
+        api = DialogApi()
+        api._window = webview.create_window(APP_NAME, url, js_api=api, width=1500, height=950,
+                                           min_size=(1100, 700), confirm_close=True)
+        webview.start()
+        return 0
+    except Exception as exc:  # noqa: BLE001 - no native window: the browser still works
+        import traceback
 
-    api = DialogApi()
-    api._window = webview.create_window(APP_NAME, url, js_api=api, width=1500, height=950, min_size=(1100, 700),
-                                       confirm_close=True)
-    webview.start()
-    return 0
+        print(f"The app window could not start ({type(exc).__name__}: {exc}); opening the browser instead.\n"
+              + traceback.format_exc(), flush=True)
+        return _run_in_browser(url, port)
+
+
+def _run_in_browser(url: str, port: int) -> int:
+    import webbrowser
+
+    webbrowser.open(url)
+    print(f"{APP_NAME} is running at http://127.0.0.1:{port}/studio. Close this window or press Ctrl+C to quit.",
+          flush=True)
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        return 0
+
+
+def unblock_bundle(root: str) -> int:
+    """Remove Windows' "downloaded from the internet" mark from the app's own binaries.
+
+    Explorer copies a downloaded zip's Mark of the Web (the ``Zone.Identifier``
+    stream) onto every file it extracts, and .NET Framework then refuses to load
+    the marked ``Python.Runtime.dll`` that the native window needs ("Failed to
+    resolve Python.Runtime.Loader.Initialize"). Deleting the stream is what
+    "Unblock" in the file's Properties does. Returns how many files had it.
+    """
+    if sys.platform != "win32" or not root or not os.path.isdir(root):
+        return 0
+    if os.environ.get("PBIX_STUDIO_KEEP_DOWNLOAD_MARK"):  # the build's diagnostic run only
+        return 0
+    cleared = 0
+    for dirpath, _dirs, files in os.walk(root):
+        for name in files:
+            if name.lower().endswith((".dll", ".exe", ".pyd", ".config")):
+                try:
+                    os.remove(os.path.join(dirpath, name) + ":Zone.Identifier")
+                    cleared += 1
+                except OSError:
+                    pass  # no mark (the usual case), or not ours to change
+    return cleared
 
 
 if __name__ == "__main__":

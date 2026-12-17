@@ -41,11 +41,26 @@ jobs:
           pytest tests/test_desktop.py tests/test_assistant.py tests/test_studio.py -q --tb=short
 
       - name: Build
-        run: pyinstaller packaging/pbix-studio.spec --noconfirm
+        shell: pwsh
+        run: |
+          pyinstaller packaging/pbix-studio.spec --noconfirm
+          # next to the .exe: lets .NET load bundled assemblies Windows marked as downloaded
+          Copy-Item "packaging/PBIX Studio.exe.config" "dist/PBIX Studio/PBIX Studio.exe.config"
 
       - name: Self-test the built app
         shell: pwsh
         run: |
+          # Mark every file as downloaded from the internet, as Explorer does when it
+          # extracts a downloaded zip: the app must still load .NET (pythonnet).
+          Get-ChildItem "dist\PBIX Studio" -Recurse -File | ForEach-Object {
+            Set-Content -Path $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          }
+          # Diagnostic (does not fail the build): with the marks kept, .NET should refuse
+          # Python.Runtime.dll the way it did on users' PCs before the fix.
+          $env:PBIX_STUDIO_KEEP_DOWNLOAD_MARK = "1"
+          $d = Start-Process -FilePath "dist\PBIX Studio\PBIX Studio.exe" -ArgumentList "--selftest" -Wait -PassThru
+          Remove-Item Env:PBIX_STUDIO_KEEP_DOWNLOAD_MARK
+          "diagnostic run with download marks kept: exit $($d.ExitCode)"
           # A windowed .exe returns at once when started directly; wait for it.
           $p = Start-Process -FilePath "dist\PBIX Studio\PBIX Studio.exe" -ArgumentList "--selftest" -Wait -PassThru
           $log = Join-Path $env:LOCALAPPDATA "pbix-studio\pbix-studio.log"
