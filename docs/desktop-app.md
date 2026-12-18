@@ -108,6 +108,11 @@ with is replaced on the first refresh rather than kept.
 The **AI assistant** tab, next to **Build**, sends requests to your
 Open WebUI server through its API.
 
+To widen the pane, drag its left edge (the Data pane's left edge works the
+same way). With an edge focused, the arrow keys resize the pane, 10 px a
+press or 40 px with Shift. Double-click an edge to restore the default
+width. The app remembers widths between sessions.
+
 ### Connect
 
 1. In Open WebUI, an admin enables API keys: **Admin Panel → Settings →

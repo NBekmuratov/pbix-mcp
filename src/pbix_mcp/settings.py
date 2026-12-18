@@ -29,6 +29,7 @@ DEFAULTS: dict[str, Any] = {
     "pg_database": "",
     "pg_user": "",
     "recent": [],
+    "pane_widths": {},  # {"viz": px, "data": px}: the right-hand panes, dragged by their left edge
 }
 
 

@@ -1216,7 +1216,87 @@ $("#show-hidden").addEventListener("change", (e) => {
   if (sel && sel.hidden && !S.showHidden) select(null);
   renderPage();
 });
-window.addEventListener("resize", () => { if (S.state) renderPage(); });
+window.addEventListener("resize", () => { placeGrips(); if (S.state) renderPage(); });
+
+// ---- Resizable right-hand panes: drag the left edge of Build/Assistant or Data -----------------
+const PANE_MIN = { viz: 220, data: 180 };
+const CANVAS_MIN = 320;
+const paneEl = (k) => $(k === "viz" ? "#viz-pane" : "#data-pane");
+
+function placeGrips() {
+  const ws = $("#workspace");
+  document.querySelectorAll(".col-grip").forEach((g) => {
+    g.style.left = (paneEl(g.dataset.pane).getBoundingClientRect().left - ws.getBoundingClientRect().left) + "px";
+  });
+}
+
+function setPaneWidth(k, px) {
+  const ws = $("#workspace");
+  const other = paneEl(k === "viz" ? "data" : "viz").getBoundingClientRect().width;
+  const max = Math.max(PANE_MIN[k], ws.getBoundingClientRect().width - other - CANVAS_MIN);
+  const w = Math.round(Math.max(PANE_MIN[k], Math.min(max, px)));
+  ws.style.setProperty(k === "viz" ? "--viz-w" : "--data-w", w + "px");
+  return w;
+}
+
+let paneRender = 0;
+function afterPaneResize() {
+  placeGrips();
+  cancelAnimationFrame(paneRender);
+  paneRender = requestAnimationFrame(() => { if (S.state) renderPage(); });
+}
+
+function savePaneWidths() {
+  const widths = {};
+  for (const k of ["viz", "data"]) {
+    const v = $("#workspace").style.getPropertyValue(k === "viz" ? "--viz-w" : "--data-w");
+    if (v) widths[k] = parseInt(v, 10);
+  }
+  api("/api/settings", { pane_widths: widths }).catch(() => {});
+}
+
+document.querySelectorAll(".col-grip").forEach((grip) => {
+  const k = grip.dataset.pane;
+  grip.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    grip.classList.add("dragging");
+    document.body.classList.add("col-resizing");
+    const right = paneEl(k).getBoundingClientRect().right;
+    const move = (ev) => { setPaneWidth(k, right - ev.clientX); afterPaneResize(); };
+    const up = () => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+      grip.removeEventListener("pointercancel", up);
+      grip.classList.remove("dragging");
+      document.body.classList.remove("col-resizing");
+      savePaneWidths();
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
+    grip.addEventListener("pointercancel", up);
+  });
+  grip.addEventListener("dblclick", () => {
+    $("#workspace").style.removeProperty(k === "viz" ? "--viz-w" : "--data-w");
+    afterPaneResize();
+    savePaneWidths();
+  });
+  grip.addEventListener("keydown", (e) => {  // arrows resize from the keyboard, Shift for bigger steps
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const step = (e.shiftKey ? 40 : 10) * (e.key === "ArrowLeft" ? 1 : -1);
+    setPaneWidth(k, paneEl(k).getBoundingClientRect().width + step);
+    afterPaneResize();
+    savePaneWidths();
+  });
+});
+
+api("/api/settings").then((st) => {
+  const w = st.pane_widths || {};
+  for (const k of ["viz", "data"]) if (w[k]) setPaneWidth(k, w[k]);
+  afterPaneResize();
+}).catch(() => placeGrips());
+placeGrips();
 
 setInterval(async () => {
   if (!S.alias || S.dragging || !$("#modal").hidden || document.hidden) return;

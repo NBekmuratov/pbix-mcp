@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — resizable side panes (PBIX Studio 0.1.15, tag `studio-v0.1.15`)
+
+- **Drag the left edge of the Build/Assistant pane or the Data pane to resize it.** The page refits as you drag; the canvas keeps at least 320 px.
+  - Arrow keys resize a focused edge, 10 px at a time or 40 px with Shift. Double-click an edge to restore the default width.
+  - Widths are saved in Studio's settings, so they survive a restart (the desktop app gets a new port each launch, so browser storage would not).
+
 ### Fixed — removing a group column broke the file (PBIX Studio 0.1.14, tag `studio-v0.1.14`)
 
 - **Power BI Desktop refused to open a file after `pbix_remove_unused_columns`**, with "The model doesn't have a column named X (groups)". An unused group (bins) column was removed, but its source column still named it in a `__PBI_SemanticLinks` annotation. The removal now drops that link, as Desktop does, along with the Q&A linguistic entries bound to removed columns.

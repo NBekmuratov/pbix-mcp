@@ -288,3 +288,22 @@ def test_local_only_guard_blocks_cross_site_requests(tmp_path):
         assert c.get("/api/files", headers={"Host": "evil.example"}).status_code == 403
         # same-origin JSON from the page itself goes through to the API
         assert c.post("/api/close", json={"alias": "x"}, headers={"Origin": "http://testserver"}).status_code != 403
+
+
+def test_pane_widths_are_kept_in_settings(tmp_path):
+    from pbix_mcp.settings import Settings
+
+    path = str(tmp_path / "s.json")
+    Settings(path).update({"pane_widths": {"viz": 560, "data": 200}})
+    assert Settings(path).get("pane_widths") == {"viz": 560, "data": 200}
+
+
+def test_panes_have_resize_grips():
+    from importlib.resources import files
+
+    static = files("pbix_mcp") / "studio_static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    js = (static / "app.js").read_text(encoding="utf-8")
+    assert 'class="col-grip" data-pane="viz"' in html and 'class="col-grip" data-pane="data"' in html
+    assert "--viz-w" in (static / "app.css").read_text(encoding="utf-8")
+    assert "pane_widths" in js

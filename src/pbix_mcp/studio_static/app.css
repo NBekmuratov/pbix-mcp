@@ -56,8 +56,14 @@ input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 .divider { width: 1px; height: 22px; background: var(--rule); margin: 0 4px; }
 
 /* Workspace: the desk takes what the panes leave */
-#workspace { flex: 1; display: grid; min-height: 0;
-  grid-template-columns: minmax(0, 1fr) clamp(232px, 19vw, 280px) clamp(204px, 16vw, 252px); }
+#workspace { flex: 1; display: grid; min-height: 0; position: relative;
+  grid-template-columns: minmax(0, 1fr) var(--viz-w, clamp(232px, 19vw, 280px)) var(--data-w, clamp(204px, 16vw, 252px)); }
+/* drag a pane's left edge to resize it (the Assistant lives in the middle pane); double-click resets */
+.col-grip { position: absolute; top: 0; bottom: 0; width: 7px; margin-left: -3px; cursor: col-resize; z-index: 20;
+  touch-action: none; }
+.col-grip::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: transparent; }
+.col-grip:hover::after, .col-grip.dragging::after { background: var(--accent); width: 2px; left: 2px; }
+body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-select: none !important; }
 #canvas-wrap { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--desk); }
 #banner { padding: 6px 14px; background: var(--warn-wash); color: var(--warn-ink); border-bottom: 1px solid #ecdca0; }
 #banner.err { background: #fdecea; color: var(--alert); border-color: #f3c7c3; }
