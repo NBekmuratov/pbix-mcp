@@ -133,8 +133,18 @@ table's partition, so both parts are in the DataModel.
 - tables with incremental refresh, or whose partition is not a Power Query (M) partition;
 - any removal that would leave a table with no columns.
 
-Before writing, every remaining metadata row is checked for a reference to a
-deleted object; if one is found, nothing changes.
+Desktop also names some objects in text rather than by ID. When a column is
+deleted, Desktop drops two kinds of these, and so does this tool:
+
+- the `__PBI_SemanticLinks` entry by which a source column names its group
+  (bins) column. Leaving it made Desktop refuse to open the file with "The
+  model doesn't have a column named ...";
+- the Q&A linguistic-schema entries bound to the column.
+
+Before writing, two checks run on the remaining metadata. Every row is
+checked for an ID that points at a deleted object, and every annotation and
+extended property for a removed column's name. If either check finds one,
+nothing changes.
 
 **Before you upload.** Save under a new name, open the file in Power BI
 Desktop, check the visuals and refresh it. The check cannot see other reports

@@ -21,6 +21,7 @@ Only columns the audit (``model_audit``) finds unused are removed.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -173,6 +174,7 @@ class Plan:
     files: set[str] = field(default_factory=set)
     bytes: int = 0
     refused: list[str] = field(default_factory=list)
+    updates: list[tuple[str, tuple]] = field(default_factory=list)   # by-name references to drop
 
 
 def _tables(conn: sqlite3.Connection) -> dict[str, list[str]]:
@@ -228,6 +230,98 @@ def _dangling(conn: sqlite3.Connection, schema: dict[str, list[str]], delete: di
             if any(f"({cid})" in v for cid in column_ids):
                 problems.append("ColumnStorage.OrderByColumn")
     return problems
+
+
+def _compact(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _name_links(conn: sqlite3.Connection, delete: dict[str, set[int]],
+                removed: set[tuple[str, str]]) -> tuple[list[tuple[str, tuple]], list[str]]:
+    """Edits that drop by-name references to the removed columns, and references that would remain.
+
+    Desktop names some objects in text, not by ID: ``__PBI_SemanticLinks`` on a column lists the
+    group (bins) columns made from it, and the Q&A linguistic schema binds entities to columns. A
+    dangling name there stops Desktop opening the file ("The model doesn't have a column named ...").
+    Desktop drops both when it deletes a column; so does this. Any other annotation or extended
+    property that still names a removed column is returned as a problem.
+    """
+    low = {(t.lower(), c.lower()) for t, c in removed}
+    updates: list[tuple[str, tuple]] = []
+    after: dict[tuple[str, int], str] = {}
+    gone_ann = delete.get("Annotation", set())
+
+    for aid, value in conn.execute("SELECT ID, Value FROM Annotation WHERE Name = '__PBI_SemanticLinks'"):
+        if aid in gone_ann or not value:
+            continue
+        try:
+            links = json.loads(value)
+        except ValueError:
+            continue                      # left to the check below
+        if not isinstance(links, list):
+            continue
+
+        def target(link: Any) -> tuple[str, str]:
+            t = link.get("LinkTarget") if isinstance(link, dict) else None
+            t = t if isinstance(t, dict) else {}
+            return str(t.get("TableName", "")).lower(), str(t.get("TableItemName", "")).lower()
+
+        keep = [link for link in links if target(link) not in low]
+        if len(keep) != len(links):
+            if keep:
+                updates.append(("UPDATE Annotation SET Value = ? WHERE ID = ?", (_compact(keep), aid)))
+                after[("Annotation", aid)] = _compact(keep)
+            else:
+                updates.append(("DELETE FROM Annotation WHERE ID = ?", (aid,)))
+                after[("Annotation", aid)] = ""
+
+    problems: list[str] = []
+    try:
+        rows = conn.execute("SELECT ID, Content FROM LinguisticMetadata").fetchall()
+    except sqlite3.Error:
+        rows = []
+    for lid, content in rows:
+        if not content:
+            continue
+        try:
+            doc = json.loads(content)
+        except ValueError:
+            if any(f'"{c}"' in content.lower() or f"'{c}'" in content.lower() for _t, c in low):
+                problems.append("the Q&A linguistic schema (XML) names a removed column")
+            continue
+        ents = doc.get("Entities") if isinstance(doc, dict) else None
+        if not isinstance(ents, dict):
+            continue
+        kept = {}
+        for key, ent in ents.items():
+            b = ((ent or {}).get("Definition") or {}).get("Binding") or {} if isinstance(ent, dict) else {}
+            bound = (str(b.get("ConceptualEntity", "")).lower(), str(b.get("ConceptualProperty", "")).lower())
+            if not (b.get("ConceptualProperty") and bound in low):
+                kept[key] = ent
+        if len(kept) != len(ents):
+            doc["Entities"] = kept
+            text = _compact(doc) if "\n" not in content else json.dumps(doc, ensure_ascii=False, indent=2)
+            updates.append(("UPDATE LinguisticMetadata SET Content = ? WHERE ID = ?", (text, lid)))
+
+    # The safety net: any annotation or extended property that would still name a removed column.
+    for table in ("Annotation", "ExtendedProperty"):
+        gone = delete.get(table, set())
+        try:
+            items = conn.execute(f"SELECT ID, Name, Value FROM [{table}]").fetchall()
+        except sqlite3.Error:
+            continue
+        for rid, name, value in items:
+            if rid in gone:
+                continue
+            value = after.get((table, rid), value) or ""
+            if not isinstance(value, str):
+                continue
+            low_value = value.lower()
+            for t, c in low:
+                if f'"{c}"' in low_value and f'"{t}"' in low_value:
+                    problems.append(f"{table} '{name}' still names a removed column")
+                    break
+    return updates, problems
 
 
 def _files(conn: sqlite3.Connection, delete: dict[str, set[int]]) -> set[str]:
@@ -319,8 +413,11 @@ def plan(alias: str, columns: list[str] | None = None) -> tuple[Plan, Any]:
             ids = {c["id"] for c in result.columns}
             result.delete = _closure(conn, schema, {"Column": ids})
             problems = _dangling(conn, schema, result.delete, ids)
+            result.updates, by_name = _name_links(conn, result.delete,
+                                                  {(c["table"], c["name"]) for c in result.columns})
+            problems += by_name
             if problems:
-                raise RemovalError("Other model objects still refer to these columns' storage ("
+                raise RemovalError("Other model objects still refer to these columns ("
                                    + ", ".join(sorted(set(problems))) + "); nothing was changed.")
             result.files = _files(conn, result.delete)
             unknown = [p for p in result.files if p not in sizes]
@@ -347,6 +444,8 @@ def apply(alias: str, columns: list[str] | None = None, dry_run: bool = True) ->
     with _metadata(model.meta) as conn:
         for table, ids in p.delete.items():
             conn.execute(f"DELETE FROM [{table}] WHERE ID IN ({','.join(map(str, ids))})")
+        for sql, params in p.updates:
+            conn.execute(sql, params)
         for t in p.tables.values():
             for pid, m in t["partitions"].items():
                 conn.execute("UPDATE Partition SET QueryDefinition = ? WHERE ID = ?", (m, pid))

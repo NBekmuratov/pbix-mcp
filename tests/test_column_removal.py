@@ -131,3 +131,54 @@ def test_remove_round_trip(model):
         assert json.loads(a.pbix_remove_unused_columns("rm2"))["data"]["columns"] == 0
     finally:
         server.pbix_close("rm2", force=True)
+
+
+def _meta_rows(alias, sql):
+    from pbix_mcp.model_audit import _model
+
+    return _model(server._ensure_open(alias))._query_metadata(sql)
+
+
+def test_group_column_links_are_dropped_with_it(model):
+    """Desktop's "New group" column: the source column links to it by name (the Desktop open crash)."""
+    import os
+
+    assert json.loads(a.pbix_add_calculated_column(
+        "rm", "Branches", "Region (groups)", 'IF(Branches[Region] = "R0", "Main", "Other")'))["success"]
+    ids = {r["n"]: r["ID"] for r in _meta_rows(
+        "rm", "SELECT ID, COALESCE(ExplicitName, InferredName) n FROM [Column] WHERE ExplicitName LIKE 'Region%'")}
+    link = [{"LinkTarget": {"TableName": "Branches", "TableItemName": "Region (groups)", "ObjectType": 4},
+             "LinkType": "UsedInGroup"}]
+    grouping = {"version": 0, "groupedColumns": [
+        {"Column": {"Expression": {"SourceRef": {"Entity": "Branches"}}, "Property": "Region"}}]}
+
+    def add(conn):
+        top = conn.execute("SELECT MAX(ID) FROM Annotation").fetchone()[0] or 900000
+        conn.execute("INSERT INTO Annotation (ID, ObjectID, ObjectType, Name, Value, ModifiedTime) VALUES (?,?,4,?,?,0)",
+                     (top + 10, ids["Region"], "__PBI_SemanticLinks", json.dumps(link, separators=(",", ":"))))
+        conn.execute("INSERT INTO ExtendedProperty (ID, ObjectID, ObjectType, Name, Type, Value, ModifiedTime) "
+                     "VALUES (?,?,4,'GroupingMetadata',1,?,0)", (top + 11, ids["Region (groups)"], json.dumps(grouping)))
+        conn.commit()
+
+    server._modify_metadata_only(os.path.join(server._ensure_open("rm")["work_dir"], "DataModel"), add)
+    preview = json.loads(a.pbix_remove_unused_columns("rm"))
+    assert "Region (groups)" in preview["message"]
+    assert json.loads(a.pbix_remove_unused_columns("rm", apply=True))["data"]["applied"]
+    assert not _meta_rows("rm", "SELECT ID FROM Annotation WHERE Name = '__PBI_SemanticLinks'")
+    assert not _meta_rows("rm", "SELECT ID FROM ExtendedProperty WHERE Name = 'GroupingMetadata'")
+    assert not _meta_rows("rm", "SELECT ID FROM [Column] WHERE ExplicitName = 'Region (groups)'")
+
+
+def test_an_unknown_reference_by_name_refuses_the_removal(model):
+    import os
+
+    def add(conn):
+        top = conn.execute("SELECT MAX(ID) FROM Annotation").fetchone()[0] or 900000
+        conn.execute("INSERT INTO Annotation (ID, ObjectID, ObjectType, Name, Value, ModifiedTime) VALUES (?,1,1,?,?,0)",
+                     (top + 10, "SomeFutureLink", json.dumps({"Table": "Loans", "Column": "Comment"})))
+        conn.commit()
+
+    server._modify_metadata_only(os.path.join(server._ensure_open("rm")["work_dir"], "DataModel"), add)
+    out = json.loads(a.pbix_remove_unused_columns("rm", apply=True))
+    assert not out["success"] and "SomeFutureLink" in out["message"]
+    assert _meta_rows("rm", "SELECT ID FROM [Column] WHERE ExplicitName = 'Comment'")  # nothing changed

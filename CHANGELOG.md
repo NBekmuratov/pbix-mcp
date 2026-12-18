@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — removing a group column broke the file (PBIX Studio 0.1.14, tag `studio-v0.1.14`)
+
+- **Power BI Desktop refused to open a file after `pbix_remove_unused_columns`**, with "The model doesn't have a column named X (groups)". An unused group (bins) column was removed, but its source column still named it in a `__PBI_SemanticLinks` annotation. The removal now drops that link, as Desktop does, along with the Q&A linguistic entries bound to removed columns.
+- **New check:** any annotation or extended property that would still name a removed column now refuses the edit. Before, only ID references were checked.
+
 ### Added — remove unused columns at the source (PBIX Studio 0.1.13, tag `studio-v0.1.13`)
 
 - **`pbix_remove_unused_columns`** removes the audit's unused columns in one edit, in two places:
